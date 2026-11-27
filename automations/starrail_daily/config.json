@@ -1,0 +1,1 @@
+{"click_pause_seconds":0.6,"dry_run_default":true,"game_launch":{"enabled":false,"note":"HoYoPlayのパスではなく、ゲーム本体 StarRail.exe のパスを想定。例: C:\\Program Files\\HoYoPlay\\games\\Honkai Star Rail\\StarRail.exe （実機で確認すること）。enabled を true にし、steps.json の launch_and_login を有効にすると起動から始める。","path":""},"start_countdown_seconds":5}

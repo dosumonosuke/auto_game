@@ -1,0 +1,66 @@
+{
+  "_note": "雛形：全タスク enabled=false。実機で画面遷移を確認しながら1つずつ有効化すること。 育成（トレーニング選択）のタスクは作らない方針。",
+  "tasks": [
+    {
+      "enabled": false,
+      "id": "missions_claim",
+      "steps": [
+        {
+          "action": "log",
+          "text": "雛形タスク。実機の画面に合わせて手順を書き直してから有効化すること。"
+        },
+        {
+          "action": "click",
+          "point": "home_mission"
+        },
+        {
+          "action": "wait",
+          "seconds": 2
+        },
+        {
+          "action": "click",
+          "point": "mission_claim"
+        },
+        {
+          "action": "wait",
+          "seconds": 2
+        },
+        {
+          "action": "click",
+          "point": "close_button"
+        }
+      ],
+      "title": "ミッション一括受取"
+    },
+    {
+      "enabled": false,
+      "id": "presents_claim",
+      "steps": [
+        {
+          "action": "click",
+          "point": "home_present"
+        },
+        {
+          "action": "wait",
+          "seconds": 2
+        },
+        {
+          "action": "click",
+          "point": "present_claim"
+        },
+        {
+          "action": "wait",
+          "seconds": 2
+        },
+        {
+          "action": "click",
+          "point": "close_button"
+        },
+        {
+          "action": "screenshot"
+        }
+      ],
+      "title": "プレゼント一括受取"
+    }
+  ]
+}

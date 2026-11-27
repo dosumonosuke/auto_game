@@ -1,0 +1,1 @@
+{"_note":"座標は画面サイズに対する割合(0.0〜1.0)。calibrate.py で実機に合わせる。","sample_point":{"calibrated":false,"desc":"サンプルのクリック位置（書き換えて使う）","x":0.5,"y":0.5}}

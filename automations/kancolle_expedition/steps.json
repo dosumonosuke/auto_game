@@ -1,0 +1,51 @@
+{
+  "_note": "雛形：全タスク enabled=false。実機で画面遷移を確認しながら1つずつ有効化すること。 遠征先の選択は艦隊ごとに違うため、タスクは艦隊単位で複製して使う想定。",
+  "tasks": [
+    {
+      "enabled": false,
+      "id": "expedition_cycle_fleet2",
+      "steps": [
+        {
+          "action": "log",
+          "text": "雛形タスク。遠征先の選択手順が抜けている。実機で確認して手順を足してから有効化すること。"
+        },
+        {
+          "action": "click",
+          "point": "sortie_button"
+        },
+        {
+          "action": "wait",
+          "seconds": 3
+        },
+        {
+          "action": "click",
+          "point": "expedition_button"
+        },
+        {
+          "action": "wait",
+          "seconds": 3
+        },
+        {
+          "action": "click",
+          "point": "expedition_fleet"
+        },
+        {
+          "action": "wait",
+          "seconds": 2
+        },
+        {
+          "action": "click",
+          "point": "expedition_start"
+        },
+        {
+          "action": "wait",
+          "seconds": 2
+        },
+        {
+          "action": "screenshot"
+        }
+      ],
+      "title": "第2艦隊：遠征の受取と再出発（叩き台）"
+    }
+  ]
+}

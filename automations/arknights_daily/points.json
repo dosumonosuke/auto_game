@@ -1,0 +1,63 @@
+{
+  "_note": "雛形。座標は未校正の仮値。使う前に calibrate.py --dir automations/arknights_daily で合わせること。",
+  "auto_deploy": {
+    "calibrated": false,
+    "desc": "自動指揮のチェック／開始位置",
+    "x": 0.75,
+    "y": 0.8
+  },
+  "base_button": {
+    "calibrated": false,
+    "desc": "基地ボタン",
+    "x": 0.85,
+    "y": 0.35
+  },
+  "base_collect": {
+    "calibrated": false,
+    "desc": "基地の通知／一括受取位置",
+    "x": 0.5,
+    "y": 0.2
+  },
+  "close_button": {
+    "calibrated": false,
+    "desc": "各画面の閉じるボタン",
+    "x": 0.96,
+    "y": 0.05
+  },
+  "continuous_count": {
+    "calibrated": false,
+    "desc": "連続自動指揮の回数設定位置",
+    "x": 0.6,
+    "y": 0.6
+  },
+  "missions_button": {
+    "calibrated": false,
+    "desc": "任務ボタン",
+    "x": 0.85,
+    "y": 0.2
+  },
+  "missions_claim": {
+    "calibrated": false,
+    "desc": "任務画面の受取ボタン",
+    "x": 0.88,
+    "y": 0.3
+  },
+  "stage_select": {
+    "calibrated": false,
+    "desc": "周回するステージ（校正時に実際に回す場所に合わせる）",
+    "x": 0.6,
+    "y": 0.5
+  },
+  "start_button": {
+    "calibrated": false,
+    "desc": "作戦開始ボタン",
+    "x": 0.88,
+    "y": 0.9
+  },
+  "tap_to_start": {
+    "calibrated": false,
+    "desc": "タイトル画面の開始位置",
+    "x": 0.5,
+    "y": 0.85
+  }
+}

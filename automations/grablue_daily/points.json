@@ -1,0 +1,57 @@
+{
+  "_note": "雛形。座標は未校正の仮値。使う前に calibrate.py --dir automations/grablue_daily で合わせること。",
+  "battle_start": {
+    "calibrated": false,
+    "desc": "バトル開始／OKボタン",
+    "x": 0.7,
+    "y": 0.85
+  },
+  "close_button": {
+    "calibrated": false,
+    "desc": "各画面の閉じるボタン",
+    "x": 0.95,
+    "y": 0.08
+  },
+  "farm_quest": {
+    "calibrated": false,
+    "desc": "周回するクエスト（校正時に実際に回す場所に合わせる）",
+    "x": 0.5,
+    "y": 0.45
+  },
+  "full_auto": {
+    "calibrated": false,
+    "desc": "戦闘画面のフルオートボタン",
+    "x": 0.9,
+    "y": 0.15
+  },
+  "mission_claim": {
+    "calibrated": false,
+    "desc": "ミッション画面の「一括受取」ボタン",
+    "x": 0.85,
+    "y": 0.9
+  },
+  "mypage_mission": {
+    "calibrated": false,
+    "desc": "マイページのミッション／プレゼント付近",
+    "x": 0.85,
+    "y": 0.25
+  },
+  "present_claim": {
+    "calibrated": false,
+    "desc": "プレゼント画面の「一括受取」ボタン",
+    "x": 0.85,
+    "y": 0.9
+  },
+  "quest_button": {
+    "calibrated": false,
+    "desc": "クエストボタン",
+    "x": 0.7,
+    "y": 0.5
+  },
+  "result_next": {
+    "calibrated": false,
+    "desc": "結果画面の次へボタン",
+    "x": 0.75,
+    "y": 0.9
+  }
+}

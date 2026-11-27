@@ -1,0 +1,39 @@
+{
+  "_note": "雛形。座標は未校正の仮値。使う前に calibrate.py --dir automations/houchi_shojo_daily で合わせること。",
+  "close_button": {
+    "calibrated": false,
+    "desc": "各画面の閉じるボタン",
+    "x": 0.95,
+    "y": 0.06
+  },
+  "idle_reward": {
+    "calibrated": false,
+    "desc": "放置報酬の受取ボタン",
+    "x": 0.5,
+    "y": 0.75
+  },
+  "mail_button": {
+    "calibrated": false,
+    "desc": "メールボタン",
+    "x": 0.9,
+    "y": 0.25
+  },
+  "mail_claim": {
+    "calibrated": false,
+    "desc": "メール画面の一括受取ボタン",
+    "x": 0.85,
+    "y": 0.92
+  },
+  "missions_button": {
+    "calibrated": false,
+    "desc": "任務（デイリー）ボタン",
+    "x": 0.9,
+    "y": 0.4
+  },
+  "missions_claim": {
+    "calibrated": false,
+    "desc": "任務画面の報酬受取ボタン",
+    "x": 0.88,
+    "y": 0.3
+  }
+}

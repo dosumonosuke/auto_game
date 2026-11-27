@@ -1,0 +1,10 @@
+{
+  "click_pause_seconds": 1.5,
+  "dry_run_default": true,
+  "game_launch": {
+    "enabled": false,
+    "note": "ブラウザゲーム（DMM経由）。ログイン後に開くゲームページのURLを実機で確認して入れる。",
+    "path": ""
+  },
+  "start_countdown_seconds": 5
+}

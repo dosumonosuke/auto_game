@@ -1,0 +1,1 @@
+{"_note":"タスク定義のサンプル。action は wait / click / double_click / key / hotkey / launch / find_image / find_image_optional / screenshot / log が使える。","tasks":[{"enabled":true,"id":"sample_task","steps":[{"action":"log","text":"サンプルタスクです。steps.json を書き換えて実作業にしてください。"},{"action":"wait","seconds":1},{"action":"screenshot"}],"title":"サンプルタスク"}]}

@@ -1,0 +1,98 @@
+{
+  "_note": "雛形：全タスク enabled=false。実機で画面遷移を確認しながら1つずつ有効化すること。 理性（スタミナ）の回復アイテムを使う手順は作らないこと。",
+  "tasks": [
+    {
+      "enabled": false,
+      "id": "farm_auto_command",
+      "steps": [
+        {
+          "action": "log",
+          "text": "雛形タスク。ステージまでの画面遷移が抜けている。実機で確認して手順を足してから有効化すること。"
+        },
+        {
+          "action": "click",
+          "point": "stage_select"
+        },
+        {
+          "action": "wait",
+          "seconds": 2
+        },
+        {
+          "action": "click",
+          "point": "auto_deploy"
+        },
+        {
+          "action": "wait",
+          "seconds": 2
+        },
+        {
+          "action": "click",
+          "point": "start_button"
+        },
+        {
+          "action": "log",
+          "text": "連続自動指揮の回数はゲーム側で事前に設定しておくこと。終了判定はしていないため、待ち時間はステージに合わせて調整する。"
+        },
+        {
+          "action": "wait",
+          "seconds": 300
+        },
+        {
+          "action": "screenshot"
+        }
+      ],
+      "title": "指定ステージの連続自動指揮（叩き台）"
+    },
+    {
+      "enabled": false,
+      "id": "base_and_missions",
+      "steps": [
+        {
+          "action": "click",
+          "point": "base_button"
+        },
+        {
+          "action": "wait",
+          "seconds": 3
+        },
+        {
+          "action": "click",
+          "point": "base_collect"
+        },
+        {
+          "action": "wait",
+          "seconds": 2
+        },
+        {
+          "action": "click",
+          "point": "close_button"
+        },
+        {
+          "action": "wait",
+          "seconds": 1
+        },
+        {
+          "action": "click",
+          "point": "missions_button"
+        },
+        {
+          "action": "wait",
+          "seconds": 2
+        },
+        {
+          "action": "click",
+          "point": "missions_claim"
+        },
+        {
+          "action": "wait",
+          "seconds": 2
+        },
+        {
+          "action": "click",
+          "point": "close_button"
+        }
+      ],
+      "title": "基地受取と任務受取（叩き台）"
+    }
+  ]
+}

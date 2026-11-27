@@ -1,0 +1,45 @@
+{
+  "_note": "雛形。座標は未校正の仮値。使う前に calibrate.py --dir automations/kancolle_expedition で合わせること。",
+  "close_button": {
+    "calibrated": false,
+    "desc": "戻るボタン",
+    "x": 0.06,
+    "y": 0.95
+  },
+  "expedition_button": {
+    "calibrated": false,
+    "desc": "遠征ボタン",
+    "x": 0.6,
+    "y": 0.6
+  },
+  "expedition_fleet": {
+    "calibrated": false,
+    "desc": "再出発させる艦隊タブ（第2艦隊など）",
+    "x": 0.4,
+    "y": 0.15
+  },
+  "expedition_start": {
+    "calibrated": false,
+    "desc": "遠征開始ボタン",
+    "x": 0.8,
+    "y": 0.9
+  },
+  "home_port": {
+    "calibrated": false,
+    "desc": "母港画面の遠征帰投通知付近",
+    "x": 0.5,
+    "y": 0.3
+  },
+  "sortie_button": {
+    "calibrated": false,
+    "desc": "出撃ボタン",
+    "x": 0.35,
+    "y": 0.45
+  },
+  "supply_all": {
+    "calibrated": false,
+    "desc": "補給画面の全補給ボタン",
+    "x": 0.2,
+    "y": 0.2
+  }
+}

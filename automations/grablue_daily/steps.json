@@ -1,0 +1,90 @@
+{
+  "_note": "雛形：全タスク enabled=false。実機で画面遷移を確認しながら1つずつ有効化すること。",
+  "tasks": [
+    {
+      "enabled": false,
+      "id": "missions_claim",
+      "steps": [
+        {
+          "action": "log",
+          "text": "雛形タスク。実機の画面に合わせて手順を書き直してから有効化すること。"
+        },
+        {
+          "action": "click",
+          "point": "mypage_mission"
+        },
+        {
+          "action": "wait",
+          "seconds": 2
+        },
+        {
+          "action": "click",
+          "point": "mission_claim"
+        },
+        {
+          "action": "wait",
+          "seconds": 2
+        },
+        {
+          "action": "click",
+          "point": "close_button"
+        }
+      ],
+      "title": "ミッション・プレゼント受取"
+    },
+    {
+      "enabled": false,
+      "id": "farm_fullauto",
+      "steps": [
+        {
+          "action": "click",
+          "point": "quest_button"
+        },
+        {
+          "action": "wait",
+          "seconds": 2
+        },
+        {
+          "action": "click",
+          "point": "farm_quest"
+        },
+        {
+          "action": "wait",
+          "seconds": 2
+        },
+        {
+          "action": "click",
+          "point": "battle_start"
+        },
+        {
+          "action": "wait",
+          "seconds": 5
+        },
+        {
+          "action": "click",
+          "point": "full_auto"
+        },
+        {
+          "action": "log",
+          "text": "戦闘は公式フルオートに任せる。終了判定はしていないため、待ち時間は周回先に合わせて調整すること。"
+        },
+        {
+          "action": "wait",
+          "seconds": 120
+        },
+        {
+          "action": "click",
+          "point": "result_next"
+        },
+        {
+          "action": "wait",
+          "seconds": 2
+        },
+        {
+          "action": "screenshot"
+        }
+      ],
+      "title": "指定周回（フルオート前提）"
+    }
+  ]
+}

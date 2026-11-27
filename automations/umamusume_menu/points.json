@@ -1,0 +1,45 @@
+{
+  "_note": "雛形。座標は未校正の仮値。使う前に calibrate.py --dir automations/umamusume_menu で合わせること。",
+  "circle_button": {
+    "calibrated": false,
+    "desc": "サークルボタン",
+    "x": 0.75,
+    "y": 0.85
+  },
+  "close_button": {
+    "calibrated": false,
+    "desc": "各画面の閉じるボタン",
+    "x": 0.95,
+    "y": 0.06
+  },
+  "home_mission": {
+    "calibrated": false,
+    "desc": "ホーム画面のミッションボタン",
+    "x": 0.9,
+    "y": 0.35
+  },
+  "home_present": {
+    "calibrated": false,
+    "desc": "ホーム画面のプレゼントボタン",
+    "x": 0.9,
+    "y": 0.5
+  },
+  "mission_claim": {
+    "calibrated": false,
+    "desc": "ミッション画面の「一括受取」ボタン",
+    "x": 0.85,
+    "y": 0.92
+  },
+  "present_claim": {
+    "calibrated": false,
+    "desc": "プレゼント画面の「一括受取」ボタン",
+    "x": 0.85,
+    "y": 0.92
+  },
+  "tap_to_start": {
+    "calibrated": false,
+    "desc": "タイトル画面の開始位置",
+    "x": 0.5,
+    "y": 0.85
+  }
+}

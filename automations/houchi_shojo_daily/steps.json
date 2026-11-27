@@ -1,0 +1,71 @@
+{
+  "_note": "雛形：全タスク enabled=false。実機で画面遷移を確認しながら1つずつ有効化すること。 元宝（課金通貨）を消費する高速戦闘などの手順は作らないこと。高速戦闘券の使用も既定では入れない。",
+  "tasks": [
+    {
+      "enabled": false,
+      "id": "idle_and_daily_claim",
+      "steps": [
+        {
+          "action": "log",
+          "text": "雛形タスク。実機の画面に合わせて手順を書き直してから有効化すること。"
+        },
+        {
+          "action": "click",
+          "point": "idle_reward"
+        },
+        {
+          "action": "wait",
+          "seconds": 2
+        },
+        {
+          "action": "click",
+          "point": "missions_button"
+        },
+        {
+          "action": "wait",
+          "seconds": 2
+        },
+        {
+          "action": "click",
+          "point": "missions_claim"
+        },
+        {
+          "action": "wait",
+          "seconds": 2
+        },
+        {
+          "action": "click",
+          "point": "close_button"
+        },
+        {
+          "action": "wait",
+          "seconds": 1
+        },
+        {
+          "action": "click",
+          "point": "mail_button"
+        },
+        {
+          "action": "wait",
+          "seconds": 2
+        },
+        {
+          "action": "click",
+          "point": "mail_claim"
+        },
+        {
+          "action": "wait",
+          "seconds": 2
+        },
+        {
+          "action": "click",
+          "point": "close_button"
+        },
+        {
+          "action": "screenshot"
+        }
+      ],
+      "title": "放置報酬とデイリー任務報酬の回収"
+    }
+  ]
+}

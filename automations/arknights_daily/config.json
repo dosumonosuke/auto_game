@@ -1,0 +1,10 @@
+{
+  "click_pause_seconds": 0.6,
+  "dry_run_default": true,
+  "game_launch": {
+    "enabled": false,
+    "note": "公式PC版ランチャー経由の実行ファイル、またはGoogle Play Games経由かで起動方法が違う。実機で確認して設定する。",
+    "path": ""
+  },
+  "start_countdown_seconds": 5
+}
