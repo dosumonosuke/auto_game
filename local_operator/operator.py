@@ -114,7 +114,7 @@ class Operator:
 
     def _write_status(self) -> None:
         status = {
-            "version": "0.2.0",
+            "version": "0.2.1",
             "state": self.state,
             "dry_run": self.dry_run,
             "current_command": self.current_command,
@@ -123,10 +123,30 @@ class Operator:
             "events": self.events,
         }
         path = self.config["status_file"]
-        tmp = path + ".tmp"
+        # プロセスごとに別の一時ファイル名にする（複数起動時の衝突回避）
+        tmp = f"{path}.{os.getpid()}.tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(status, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, path)  # 原子的に差し替える（読み手が壊れた JSON を掴まないように）
+        # Windows では、既存の status.json が別プロセスに開かれている等の理由で
+        # 置き換えが PermissionError になることがある（2026-11-28 実機で確認）。
+        # 数回リトライし、それでもダメなら直接書き込みに切り替えて落ちないようにする。
+        for attempt in range(5):
+            try:
+                os.replace(tmp, path)  # 原子的に差し替える（読み手が壊れた JSON を掴まないように）
+                return
+            except PermissionError:
+                if attempt == 4:
+                    try:
+                        with open(path, "w", encoding="utf-8") as f:
+                            json.dump(status, f, ensure_ascii=False, indent=2)
+                    except OSError:
+                        pass  # 状態保存に失敗しても本体ループは止めない
+                    try:
+                        os.remove(tmp)
+                    except OSError:
+                        pass
+                    return
+                time.sleep(0.2)
 
     def _take_snapshot(self) -> None:
         if self.capture is None:
