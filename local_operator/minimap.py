@@ -41,6 +41,13 @@ class MinimapAnalyzer:
 
     # --- 向き推定 ---------------------------------------------------------
     def estimate_heading(self, minimap_bgr: np.ndarray) -> Optional[HeadingEstimate]:
+        """公開窓口: センサー関数は絶対に例外を投げない（異常時は None）。"""
+        try:
+            return self._estimate_heading_impl(minimap_bgr)
+        except Exception:  # noqa: BLE001 - 読み取り失敗は「不明」として扱うのが安全
+            return None
+
+    def _estimate_heading_impl(self, minimap_bgr: np.ndarray) -> Optional[HeadingEstimate]:
         """ミニマップ画像からプレイヤーの向きを推定する。検出できなければ None。
 
         方式（2026-11-28 実機スナップショットで検証して差し替え）:
@@ -77,28 +84,15 @@ class MinimapAnalyzer:
         if area < self._min_arrow_pixels:
             return None
 
-        # 矢印の輪郭から、底辺中央の凹み（ノッチ）を探す
+        # 矢印の輪郭から、底辺中央の凹み（ノッチ）と先端を探す
         comp = np.where(labels == idx, 255, 0).astype(np.uint8)
         contours, _ = cv2.findContours(comp, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
         if not contours:
             return None
         contour = max(contours, key=cv2.contourArea)
-        hull_idx = cv2.convexHull(contour, returnPoints=False)
-        if hull_idx is None or len(hull_idx) < 3:
-            return None
-        defects = cv2.convexityDefects(contour, hull_idx)
-        if defects is None:
-            return None
-        d = defects.reshape(-1, 4)
-        k = int(np.argmax(d[:, 3]))
-        depth = float(d[k, 3]) / 256.0
-        if depth < 3.0:
-            return None  # 凹みが浅く、底辺と先端の判別ができない
-        notch = contour[d[k, 2]][0].astype(np.float64)
-
-        # 先端 = ノッチから最も遠い凸包頂点
-        hull = cv2.convexHull(contour).reshape(-1, 2).astype(np.float64)
-        tip = hull[int(np.argmax(np.linalg.norm(hull - notch, axis=1)))]
+        tip = self._find_tip(contour)
+        if tip is None:
+            return None  # 凹みが浅い／輪郭が複雑で、底辺と先端の判別ができない
 
         # 重心から先端へのベクトル → 向き（画像座標: 北は -y。heading = atan2(dx, -dy)）
         cen_x, cen_y = float(cents[idx][0]), float(cents[idx][1])
@@ -108,6 +102,40 @@ class MinimapAnalyzer:
             return None
         heading = (np.degrees(np.arctan2(dx, -dy)) + 360.0) % 360.0
         return HeadingEstimate(heading_deg=float(heading), arrow_pixels=area)
+
+    def _find_tip(self, contour: np.ndarray) -> Optional[np.ndarray]:
+        """輪郭から先端座標を返す。判別できなければ None（例外は外に出さない）。
+
+        cv2.convexityDefects は、輪郭が自己交差するような複雑な形だと
+        OpenCV の例外を投げる（2026-11-28 実機の回転テスト t3 で実際に発生、
+        3000回のファズで約1.2%再現）。そのため:
+        - 生の輪郭 → 単純化した輪郭（approxPolyDP）の順に試す
+        - 各試行は try/except で守り、失敗したら次の単純化度へ進む
+        """
+        candidates = [contour]
+        for eps in (1.5, 3.0):
+            approx = cv2.approxPolyDP(contour, eps, True)
+            if approx is not None and len(approx) >= 4:
+                candidates.append(approx)
+        for cand in candidates:
+            try:
+                hull_idx = cv2.convexHull(cand, returnPoints=False)
+                if hull_idx is None or len(hull_idx) < 3:
+                    continue
+                defects = cv2.convexityDefects(cand, hull_idx)
+                if defects is None:
+                    continue
+                d = defects.reshape(-1, 4)
+                k = int(np.argmax(d[:, 3]))
+                depth = float(d[k, 3]) / 256.0
+                if depth < 3.0:
+                    continue  # 凹みが浅い候補は捨てて次の単純化度へ
+                notch = cand[d[k, 2]][0].astype(np.float64)
+                hull = cv2.convexHull(cand).reshape(-1, 2).astype(np.float64)
+                return hull[int(np.argmax(np.linalg.norm(hull - notch, axis=1)))]
+            except cv2.error:
+                continue  # 複雑すぎる輪郭は捨てて次の候補へ
+        return None
 
     # --- 移動検知 ---------------------------------------------------------
     def update_movement(self, minimap_bgr: np.ndarray) -> float:

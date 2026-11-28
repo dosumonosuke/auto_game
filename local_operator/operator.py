@@ -146,7 +146,7 @@ class Operator:
 
     def _write_status(self) -> None:
         status = {
-            "version": "0.3.1",
+            "version": "0.3.2",
             "state": self.state,
             "dry_run": self.dry_run,
             "current_command": self.current_command,

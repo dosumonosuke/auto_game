@@ -233,6 +233,46 @@ def test_analyzer_sweep(world: VirtualWorld) -> None:
     )
 
 
+def test_analyzer_fuzz() -> None:
+    """複雑な輪郭でも estimate_heading が例外を投げないこと（実機 t3 の事故の回帰防止）。"""
+    import math as _math
+
+    from local_operator.minimap import MinimapAnalyzer
+
+    analyzer = MinimapAnalyzer(BASE_CFG)
+    rng = np.random.default_rng(7)
+    cyan = (254, 199, 3)
+    crashes = 0
+    trials = 300
+    for _ in range(trials):
+        frame = np.full((186, 186, 3), (40, 36, 30), np.uint8)
+        cx = 93 + int(rng.integers(-15, 16))
+        cy = 93 + int(rng.integers(-15, 16))
+        base = np.array([[1, -11], [9, 5], [7, 11], [3, 6], [0, 3], [-10, 7]], float)
+        base += rng.normal(0, 2.5, base.shape)
+        th = _math.radians(rng.uniform(0, 360))
+        s = rng.uniform(0.7, 1.6)
+        rot = np.array(
+            [[_math.cos(th), -_math.sin(th)], [_math.sin(th), _math.cos(th)]]
+        )
+        pts = (base @ rot.T * s + [cx, cy]).astype(np.int32)
+        cv2.fillPoly(frame, [pts], cyan)
+        for _ in range(int(rng.integers(0, 3))):
+            cv2.circle(
+                frame,
+                (cx + int(rng.integers(-25, 26)), cy + int(rng.integers(-25, 26))),
+                int(rng.integers(2, 10)),
+                cyan,
+                -1,
+            )
+        frame[rng.random((186, 186)) < 0.002] = cyan
+        try:
+            analyzer.estimate_heading(frame)
+        except Exception:  # noqa: BLE001
+            crashes += 1
+    check("analyzer fuzz never throws (300 frames)", crashes == 0, f"crashes={crashes}")
+
+
 def test_real_snapshot() -> None:
     path = os.environ.get(
         "SIM_REF_SNAPSHOT",
@@ -410,7 +450,7 @@ def test_operator_e2e(world: VirtualWorld, tmp: str) -> None:
     turn_events = [e for e in status["events"] if "turn result" in e["message"]]
     check(
         "operator turn result recorded",
-        len(turn_events) >= 1 and status["version"] == "0.3.1",
+        len(turn_events) >= 1 and status["version"] == "0.3.2",
         f"events={len(status['events'])} version={status.get('version')}",
     )
     snaps = [n for n in os.listdir(out_dir) if n.startswith("snap_")]
@@ -465,6 +505,7 @@ def main() -> int:
     tmp = tempfile.mkdtemp(prefix="sim_check_")
 
     test_analyzer_sweep(world)
+    test_analyzer_fuzz()
     test_real_snapshot()
     test_turn(world)
     test_turn_wrong_sign(world)
