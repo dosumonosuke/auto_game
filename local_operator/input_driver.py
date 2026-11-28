@@ -2,18 +2,37 @@
 
 - dry_run=True のとき: 実入力は一切送らない。意図した入力をイベントログ
   （コールバック）に残すだけ。これが既定。
-- dry_run=False のときだけ pydirectinput を使う。ゲームは通常の合成入力を
-  受け付けないことがあるため、DirectInput 系の入力ライブラリを用いる。
+- dry_run=False のとき:
+  - キーボードは pydirectinput（スキャンコード系）を使う。
+  - マウスは Windows API を直接使う（2026-11-28 実機での切り分け結果）:
+    pydirectinput の moveRel は実機で動きが小さく刻まれ、カメラが回らなかった。
+    一方、user32.mouse_event の相対移動はゲーム側で正しく効いたため、
+    ドラッグは mouse_event の相対デルタ、位置決めは SetCursorPos で行う。
 
 実入力の有効化は config の "dry_run": false で明示的に行うこと。
 """
 from __future__ import annotations
 
+import os
 import time
 from typing import Callable, Optional
 
 # イベント通知用コールバック: (種類, 内容) を受け取る
 EventCallback = Callable[[str, str], None]
+
+# mouse_event フラグ
+_MOUSEEVENTF_MOVE = 0x0001
+_MOUSEEVENTF_LEFTDOWN = 0x0002
+_MOUSEEVENTF_LEFTUP = 0x0004
+
+
+def _get_user32():
+    """Windows の user32 を返す（テストでは差し替え可能にする）。"""
+    if os.name != "nt":
+        return None
+    import ctypes
+
+    return ctypes.windll.user32
 
 
 class InputDriver:
@@ -21,6 +40,7 @@ class InputDriver:
         self.dry_run = dry_run
         self._event_cb = event_cb
         self._pdi = None
+        self._user32 = None
         if not dry_run:
             try:
                 import pydirectinput
@@ -32,6 +52,13 @@ class InputDriver:
                     "pydirectinput がインストールされていません。"
                     "pip install -r requirements-local-operator.txt を実行してください。"
                 ) from exc
+            self._user32 = _get_user32()
+            if self._user32 is not None:
+                # 座標系を実ピクセルに一致させる（表示スケーリング時のズレ防止）
+                try:
+                    self._user32.SetProcessDPIAware()
+                except Exception:  # noqa: BLE001 - 失敗しても致命的ではない
+                    pass
 
     def _log(self, kind: str, detail: str) -> None:
         if self._event_cb:
@@ -56,35 +83,59 @@ class InputDriver:
         time.sleep(hold_sec)
         self.key_up(key)
 
-    # --- マウス -----------------------------------------------------------
+    # --- マウス（Windows API 直接。pydirectinput の移動は実機で効きが悪かった） ---
+    def _mouse_event(self, flags: int, dx: int = 0, dy: int = 0) -> None:
+        if self._user32 is not None:
+            self._user32.mouse_event(flags, int(dx), int(dy), 0, 0)
+
     def move_to(self, x: int, y: int) -> None:
-        """カーソルを絶対座標へ移動する（クリックはしない）。"""
+        """カーソルを絶対座標へ移動する（クリックはしない）。SetCursorPos で確実に置く。"""
         if self.dry_run:
             self._log("input", f"move_to ({x}, {y}) (dry-run)")
             return
-        self._pdi.moveTo(x=int(x), y=int(y))
+        if self._user32 is not None:
+            self._user32.SetCursorPos(int(x), int(y))
+        else:
+            self._pdi.moveTo(x=int(x), y=int(y))
 
     def drag_horizontal(self, pixels: int) -> None:
         """カメラ回転用: 左ボタンを押しながらマウスを水平方向へドラッグする。
 
-        スターレイルのカメラは「ボタンを押したままのドラッグ」で回る。
-        ボタンなしの相対移動だけではカーソルが動くだけで回転しない
-        （2026-11-28 実入力テスト直前に判明した必須修正）。
-        符号の意味は要校正（walker 側の steering_sign で吸収）。
+        移動は mouse_event の相対デルタを小分けにして送る（実機で効いた方式）。
+        相対デルタはゲームのカメラ入力がそのまま読むため、カーソルの現在位置に
+        依存せず回転する。符号の意味は walker 側の steering_sign で吸収する。
         """
         if pixels == 0:
             return
         if self.dry_run:
             self._log("input", f"drag_horizontal {pixels}px (dry-run)")
             return
-        self._pdi.mouseDown(button="left")
+        if self._user32 is None:
+            self._pdi.mouseDown(button="left")
+            try:
+                self._pdi.moveRel(xOffset=int(pixels), yOffset=0, duration=0.05)
+            finally:
+                self._pdi.mouseUp(button="left")
+            return
+        self._mouse_event(_MOUSEEVENTF_LEFTDOWN)
         try:
-            self._pdi.moveRel(xOffset=int(pixels), yOffset=0, duration=0.05)
+            remaining = int(pixels)
+            step = 50 if remaining > 0 else -50
+            while remaining != 0:
+                delta = step if abs(remaining) > abs(step) else remaining
+                self._mouse_event(_MOUSEEVENTF_MOVE, dx=delta, dy=0)
+                remaining -= delta
+                time.sleep(0.008)
         finally:
-            self._pdi.mouseUp(button="left")
+            self._mouse_event(_MOUSEEVENTF_LEFTUP)
 
     def click(self, x: int, y: int) -> None:
         if self.dry_run:
             self._log("input", f"click ({x}, {y}) (dry-run)")
             return
-        self._pdi.click(x=int(x), y=int(y))
+        if self._user32 is not None:
+            self._user32.SetCursorPos(int(x), int(y))
+            self._mouse_event(_MOUSEEVENTF_LEFTDOWN)
+            self._mouse_event(_MOUSEEVENTF_LEFTUP)
+        else:
+            self._pdi.click(x=int(x), y=int(y))

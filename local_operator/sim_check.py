@@ -152,6 +152,30 @@ def install_fakes(world: VirtualWorld) -> None:
     mss_mod.mss = _FakeMSS
     sys.modules["mss"] = mss_mod
 
+    # input_driver の Windows API 層（user32）も仮想世界に差し替える
+    import local_operator.input_driver as _drv
+
+    class _FakeUser32:
+        def SetProcessDPIAware(self):
+            return True
+
+        def SetCursorPos(self, x, y):
+            world.input_log.append(("moveTo", int(x), int(y)))
+            return True
+
+        def mouse_event(self, flags, dx=0, dy=0, data=0, extra=0):
+            if flags & 0x0002:  # LEFTDOWN
+                world.mouse_down = True
+                world.input_log.append(("mouseDown", "left"))
+            if flags & 0x0004:  # LEFTUP
+                world.mouse_down = False
+                world.input_log.append(("mouseUp", "left"))
+            if flags & 0x0001:  # MOVE (相対)
+                world.apply_drag(int(dx))
+                world.input_log.append(("moveRel", int(dx)))
+
+    _drv._get_user32 = lambda: _FakeUser32()
+
 
 # ---------------------------------------------------------------------------
 # チェック基盤
@@ -386,7 +410,7 @@ def test_operator_e2e(world: VirtualWorld, tmp: str) -> None:
     turn_events = [e for e in status["events"] if "turn result" in e["message"]]
     check(
         "operator turn result recorded",
-        len(turn_events) >= 1 and status["version"] == "0.3.0",
+        len(turn_events) >= 1 and status["version"] == "0.3.1",
         f"events={len(status['events'])} version={status.get('version')}",
     )
     snaps = [n for n in os.listdir(out_dir) if n.startswith("snap_")]
