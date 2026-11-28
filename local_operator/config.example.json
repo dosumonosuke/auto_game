@@ -39,12 +39,12 @@
   },
   "monitor_index": 1,
   "out_dir": "local_operator/out",
-  "poll_interval_sec": 0.5,
+  "poll_interval_sec": 0.2,
   "screen": {
     "height": 1080,
     "width": 1920
   },
-  "snapshot_interval_sec": 5,
+  "snapshot_interval_sec": 3,
   "status_file": "local_operator/out/status.json",
   "stop_file": "local_operator/STOP",
   "walker": {
@@ -53,7 +53,10 @@
     "deadband_deg": 12,
     "px_per_degree": 6,
     "steering_sign": 1,
-    "stuck_seconds": 2.5
+    "stuck_seconds": 2.5,
+    "recover_attempts": 2,
+    "recover_back_sec": 0.4,
+    "recover_strafe_sec": 0.3
   },
   "_monitor_comment": "Multi-monitor: monitor_index picks which physical monitor the operator watches (1 = first monitor). Use local_operator.monitor_check or the GUI monitor button to find which monitor shows the game. 0 is the combined virtual screen; do not use it."
 }

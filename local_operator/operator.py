@@ -43,8 +43,8 @@ DEFAULT_CONFIG = {
     "status_file": "local_operator/out/status.json",
     "out_dir": "local_operator/out",
     "stop_file": "local_operator/STOP",
-    "snapshot_interval_sec": 5,
-    "poll_interval_sec": 0.5,
+    "snapshot_interval_sec": 3,
+    "poll_interval_sec": 0.2,
     "max_snapshots": 20,
 }
 
@@ -114,7 +114,7 @@ class Operator:
 
     def _write_status(self) -> None:
         status = {
-            "version": "0.1.0",
+            "version": "0.2.0",
             "state": self.state,
             "dry_run": self.dry_run,
             "current_command": self.current_command,
@@ -191,6 +191,16 @@ class Operator:
                 self._event("skill", f"wall_follow result: {result}")
                 if result["result"] == "stuck":
                     self.state = "stuck"
+            elif ctype == "turn":
+                result = self.walker.turn_to_heading(
+                    heading_deg=float(command["heading"]),
+                    timeout_sec=float(command.get("timeout_sec", 4)),
+                    should_stop=self._stop_requested,
+                )
+                self._event("skill", f"turn result: {result}")
+            elif ctype == "unstuck":
+                result = self.walker.unstuck()
+                self._event("skill", f"unstuck result: {result}")
             elif ctype == "interact":
                 self._do_interact()
             elif ctype == "snapshot":

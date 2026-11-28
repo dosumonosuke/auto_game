@@ -7,4 +7,4 @@
 安全のため既定は dry-run（実入力を送らない）。詳細は docs/LOCAL_OPERATOR_DESIGN.md。
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

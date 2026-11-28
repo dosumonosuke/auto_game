@@ -62,7 +62,8 @@ PC 上の連続操作に置き換えます。戦闘はゲーム内オート戦�
 }
 ```
 
-コマンド種別は `walk` / `wall_follow` / `interact` / `snapshot` / `wait` / `stop` のみです。
+コマンド種別は `walk` / `wall_follow` / `turn` / `unstuck` / `interact` / `snapshot` / `wait` / `stop` のみです。
+v0.2 から、`walk` 中に詰まった場合は止まって報告する前に、後退＋横移動での自動復帰を（既定で2回まで）現場で試します。スムーズ化の手全体の一覧は `docs/SMOOTHING_PLAN.md` を参照してください。
 **ガチャ・課金・支払いに関する種別は存在せず、未知の種別は無視されます。**
 
 ## ファイル構成

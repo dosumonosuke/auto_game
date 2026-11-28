@@ -43,9 +43,14 @@ class Walker:
         self._deadband_deg = float(wcfg.get("deadband_deg", 12))
         self._stuck_seconds = float(wcfg.get("stuck_seconds", 2.5))
         self._control_hz = float(wcfg.get("control_hz", 10))
+        # スタック時の自動復帰（v0.2）: 止まって報告する前に、現場で立て直しを試す回数
+        self._recover_attempts = int(wcfg.get("recover_attempts", 2))
+        self._recover_back_sec = float(wcfg.get("recover_back_sec", 0.4))
+        self._recover_strafe_sec = float(wcfg.get("recover_strafe_sec", 0.3))
         self._minimap_region = config.get("minimap", {}).get("region")
         keys = config.get("keys", {})
         self._key_forward = keys.get("forward", "w")
+        self._key_back = keys.get("back", "s")
         self._key_left = keys.get("left", "a")
         self._key_right = keys.get("right", "d")
         self._event_cb = event_cb
@@ -79,6 +84,7 @@ class Walker:
         last_moving_at = start
         last_heading: Optional[float] = None
         result = "done"
+        recoveries_used = 0
 
         self._log("skill", f"walk_to_heading start heading={heading_deg} duration={duration_sec}s")
         self._driver.key_down(self._key_forward)
@@ -105,8 +111,20 @@ class Walker:
                     if shift > 0.5:  # 画面が動いている = 進んでいる
                         last_moving_at = now
                     elif now - last_moving_at >= self._stuck_seconds:
+                        if recoveries_used < self._recover_attempts:
+                            # v0.2: 頭脳の指示を待たず、現場で立て直してから続ける
+                            recoveries_used += 1
+                            self._log(
+                                "skill",
+                                f"stuck detected: auto-recovery {recoveries_used}/{self._recover_attempts}",
+                            )
+                            self._recover(recoveries_used)
+                            self._driver.key_down(self._key_forward)
+                            last_moving_at = time.monotonic()
+                            start += 0.0  # 経過時間の扱いは変えない（残り時間で続行）
+                            continue
                         result = "stuck"
-                        self._log("skill", "stuck detected: no movement while walking")
+                        self._log("skill", "stuck detected: no movement while walking (recovery exhausted)")
                         break
                 time.sleep(interval)
         finally:
@@ -122,6 +140,64 @@ class Walker:
             "elapsed_sec": round(time.monotonic() - start, 2),
             "last_heading": last_heading,
         }
+
+    # ------------------------------------------------------------------
+    def _recover(self, attempt: int) -> None:
+        """スタックからの自動復帰（v0.2）。前進を離し、少し下がって横にずれる。
+
+        attempt が奇数なら左、偶数なら右へずれる（同じ回避を繰り返さない）。
+        前進キーは呼び出し側が押し直す前提で、ここでは離した状態で終える。
+        """
+        self._driver.key_up(self._key_forward)
+        self._driver.press(self._key_back, hold_sec=self._recover_back_sec)
+        strafe = self._key_left if attempt % 2 == 1 else self._key_right
+        self._driver.press(strafe, hold_sec=self._recover_strafe_sec)
+
+    def unstuck(self) -> dict:
+        """頭脳から明示的に呼ばれた場合の脱出ムーブ（後退＋横移動＋少し回転）。"""
+        self._log("skill", "unstuck start")
+        self._recover(1)
+        self._driver.drag_horizontal(int(45 * self._px_per_degree * self._steering_sign))
+        self._log("skill", "unstuck end")
+        return {"result": "done"}
+
+    def turn_to_heading(
+        self,
+        heading_deg: float,
+        timeout_sec: float = 4.0,
+        should_stop: Optional[ShouldStop] = None,
+    ) -> dict:
+        """歩かずに、指定方位へ向きだけを合わせる。
+
+        ミニマップから現在方位が読める間は誤差を見ながら細かく回し、
+        読めない場合は何もしないで報告する（当てずっぽうの回転はしない）。
+        """
+        interval = 1.0 / self._control_hz
+        start = time.monotonic()
+        last_heading: Optional[float] = None
+        result = "done"
+        self._log("skill", f"turn_to_heading start heading={heading_deg}")
+        while time.monotonic() - start < timeout_sec:
+            if should_stop and should_stop():
+                result = "stopped"
+                break
+            frame = self._minimap_frame()
+            if frame is None:
+                result = "no_frame"
+                break
+            est = self._analyzer.estimate_heading(frame)
+            if est is None:
+                result = "heading_unknown"
+                break
+            last_heading = est.heading_deg
+            err = heading_error(heading_deg, est.heading_deg)
+            if abs(err) <= self._deadband_deg:
+                break
+            px = int(err * self._px_per_degree * self._steering_sign)
+            self._driver.drag_horizontal(px)
+            time.sleep(interval)
+        self._log("skill", f"turn_to_heading end result={result}")
+        return {"result": result, "last_heading": last_heading}
 
     # ------------------------------------------------------------------
     def wall_follow(
