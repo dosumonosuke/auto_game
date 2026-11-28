@@ -29,10 +29,11 @@ xcopy "%WORK%\auto_game-main\*" "%DEST%\" /E /Y /Q >nul
 if errorlevel 1 goto fail
 
 echo [4/4] Fixing config (steering_sign = -1, measured value)...
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$p='%DEST%\local_operator\config.json'; $t=Get-Content $p -Raw -Encoding UTF8; $t=$t -replace '"steering_sign":\s*1', '"steering_sign": -1'; Set-Content $p -Value $t -Encoding UTF8 -NoNewline"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$p='%DEST%\local_operator\config.json'; $c=Get-Content $p -Raw -Encoding UTF8 | ConvertFrom-Json; $c.walker.steering_sign=-1; $c | ConvertTo-Json -Depth 10 | Set-Content $p -Encoding UTF8"
 
 echo.
 echo Version after update:
+findstr /C:"steering_sign" "%DEST%\local_operator\config.json"
 findstr /C:"__version__" "%DEST%\local_operator\__init__.py"
 echo.
 echo DONE. The operator is up to date.
