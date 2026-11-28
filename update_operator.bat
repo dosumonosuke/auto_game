@@ -1,0 +1,47 @@
+@echo off
+setlocal
+rem ===========================================================
+rem  auto_game updater - double-click this file to update the
+rem  local operator to the latest version from GitHub.
+rem  Your config.json (settings) and out folder (logs/photos)
+rem  are NOT overwritten: the GitHub zip does not contain them.
+rem ===========================================================
+set "DEST=C:\muse\auto_game-main"
+set "WORK=%TEMP%\auto_game_update"
+set "ZIP=%TEMP%\auto_game_main.zip"
+set "ZIPURL=https://github.com/dosumonosuke/auto_game/archive/refs/heads/main.zip"
+
+echo === auto_game updater ===
+echo.
+echo NOTE: Stop the operator first (Ctrl+C in its window).
+echo.
+echo [1/4] Downloading latest code from GitHub...
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Invoke-WebRequest -Uri '%ZIPURL%' -OutFile '%ZIP%'"
+if errorlevel 1 goto fail
+
+echo [2/4] Extracting...
+if exist "%WORK%" rmdir /s /q "%WORK%"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Expand-Archive -Path '%ZIP%' -DestinationPath '%WORK%' -Force"
+if errorlevel 1 goto fail
+
+echo [3/4] Copying files over %DEST% ...
+xcopy "%WORK%\auto_game-main\*" "%DEST%\" /E /Y /Q >nul
+if errorlevel 1 goto fail
+
+echo [4/4] Fixing config (steering_sign = -1, measured value)...
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$p='%DEST%\local_operator\config.json'; $t=Get-Content $p -Raw -Encoding UTF8; $t=$t -replace '"steering_sign":\s*1', '"steering_sign": -1'; Set-Content $p -Value $t -Encoding UTF8 -NoNewline"
+
+echo.
+echo Version after update:
+findstr /C:"__version__" "%DEST%\local_operator\__init__.py"
+echo.
+echo DONE. The operator is up to date.
+echo Next: start the operator again, then tell Muse.
+pause
+exit /b 0
+
+:fail
+echo.
+echo FAILED. Please send a photo of this window to Muse.
+pause
+exit /b 1
