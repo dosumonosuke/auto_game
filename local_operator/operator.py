@@ -87,6 +87,12 @@ class Operator:
         self.capture: Optional[ScreenCapture] = None
         try:
             self.capture = ScreenCapture(monitor_index=int(config.get("monitor_index", 1)))
+            info = self.capture.monitor_info()
+            self._event(
+                "system",
+                f"monitor {info['index']} selected "
+                f"({info['width']}x{info['height']}, {info['monitor_count']} monitor(s) connected)",
+            )
         except Exception as exc:  # noqa: BLE001 - 起動継続のための意図的な広い捕捉
             self._event("system", f"capture unavailable: {exc}")
 

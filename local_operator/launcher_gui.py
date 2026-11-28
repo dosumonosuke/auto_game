@@ -85,6 +85,22 @@ class LauncherApp:
             side="left", expand=True, fill="x", padx=(3, 0)
         )
 
+        mon_frame = tk.LabelFrame(master, text="モニター（複数ある場合）")
+        mon_frame.pack(fill="x", padx=16, pady=(8, 0))
+        tk.Button(
+            mon_frame, text="モニターを確認する（台数と画面の写真を保存）",
+            command=self.on_monitor_check,
+        ).pack(fill="x", padx=8, pady=(6, 3))
+        sel_row = tk.Frame(mon_frame)
+        sel_row.pack(fill="x", padx=8, pady=(0, 6))
+        tk.Label(sel_row, text="ゲームが映っているモニター番号:").pack(side="left")
+        cfg_now = read_config() or {}
+        self.monitor_var = tk.StringVar(value=str(cfg_now.get("monitor_index", 1)))
+        tk.Spinbox(sel_row, from_=1, to=8, width=4,
+                   textvariable=self.monitor_var).pack(side="left", padx=4)
+        tk.Button(sel_row, text="このモニターを使う（設定に保存）",
+                  command=self.on_save_monitor).pack(side="left", padx=4)
+
         self.status_label = tk.Label(master, text="", fg="#555555")
         self.status_label.pack(pady=(8, 2))
         self.log = scrolledtext.ScrolledText(master, height=14, wrap="word")
@@ -213,6 +229,45 @@ class LauncherApp:
         for ev in events[-5:]:
             self.log_line(f"{ev.get('ts', '')} {ev.get('type', '')}: {ev.get('message', '')}")
         self.log_line("--------------------")
+        self.refresh_status_label()
+
+    # --- モニター -------------------------------------------------------------
+    def on_monitor_check(self) -> None:
+        threading.Thread(target=self._monitor_check_worker, daemon=True).start()
+
+    def _monitor_check_worker(self) -> None:
+        self._ui(self.log_line, "モニターを確認しています…")
+        proc = subprocess.run(
+            [sys.executable, "-m", "local_operator.monitor_check"],
+            cwd=str(ROOT), capture_output=True, text=True,
+        )
+        for line in ((proc.stdout or "") + (proc.stderr or "")).splitlines():
+            self._ui(self.log_line, line)
+        self._ui(self.log_line, "写真は「結果フォルダを開く」→ monitor_check フォルダの中にあります。")
+        self._ui(self.log_line, "ゲームが映っている写真の番号を、下の欄に入れて「このモニターを使う」を押してください。")
+
+    def on_save_monitor(self) -> None:
+        try:
+            idx = int(self.monitor_var.get())
+        except ValueError:
+            messagebox.showwarning("数字を入れてください", "モニター番号は数字で入れてください。")
+            return
+        if idx < 1:
+            messagebox.showwarning("番号が違います", "モニター番号は 1 からです（0 は全部合わせた画面なので使えません）。")
+            return
+        cfg = read_config()
+        if cfg is None:
+            if CONFIG_EXAMPLE.exists():
+                cfg = json.loads(CONFIG_EXAMPLE.read_text(encoding="utf-8"))
+            else:
+                cfg = {}
+        cfg["monitor_index"] = idx
+        try:
+            CONFIG.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+        except OSError as exc:
+            messagebox.showerror("保存できませんでした", str(exc))
+            return
+        self.log_line(f"モニター{idx} を使うように設定を保存しました。次回の起動から有効です。")
         self.refresh_status_label()
 
     def on_open_out(self) -> None:
