@@ -41,6 +41,9 @@ class InputDriver:
         self._event_cb = event_cb
         self._pdi = None
         self._user32 = None
+        self._drag_held = False
+        self._dry_drag_count = 0  # dry-run のドラッグ連投を集約して記録するための集計
+        self._dry_drag_total = 0
         if not dry_run:
             try:
                 import pydirectinput
@@ -98,27 +101,50 @@ class InputDriver:
         else:
             self._pdi.moveTo(x=int(x), y=int(y))
 
-    def drag_horizontal(self, pixels: int) -> None:
-        """カメラ回転用: 左ボタンを押しながらマウスを水平方向へドラッグする。
+    def begin_drag(self) -> None:
+        """ドラッグ保持セッションの開始（左ボタンを押したままにする）。
 
-        移動は mouse_event の相対デルタを小分けにして送る（実機で効いた方式）。
-        相対デルタはゲームのカメラ入力がそのまま読むため、カーソルの現在位置に
-        依存せず回転する。符号の意味は walker 側の steering_sign で吸収する。
+        スキル中はボタンを押しっぱなしにして相対移動だけを送り続ける。
+        押す→離すを繰り返すと、そのたびにゲーム側で通常攻撃（クリック）と
+        判定されてしまうため（2026-11-29 実機の回転テスト t4 で確認）。
         """
-        if pixels == 0:
+        if self._drag_held:
             return
         if self.dry_run:
-            self._log("input", f"drag_horizontal {pixels}px (dry-run)")
+            self._log("input", "begin_drag (dry-run)")
+            self._drag_held = True
+            self._dry_drag_count = 0
+            self._dry_drag_total = 0
             return
-        if self._user32 is None:
+        if self._user32 is not None:
+            self._mouse_event(_MOUSEEVENTF_LEFTDOWN)
+        else:
             self._pdi.mouseDown(button="left")
-            try:
-                self._pdi.moveRel(xOffset=int(pixels), yOffset=0, duration=0.05)
-            finally:
-                self._pdi.mouseUp(button="left")
+        self._drag_held = True
+
+    def end_drag(self) -> None:
+        """ドラッグ保持セッションの終了（左ボタンを離す）。"""
+        if not self._drag_held:
             return
-        self._mouse_event(_MOUSEEVENTF_LEFTDOWN)
-        try:
+        self._drag_held = False
+        if self.dry_run:
+            if self._dry_drag_count:
+                self._log(
+                    "input",
+                    f"drag_horizontal x{self._dry_drag_count} total {self._dry_drag_total}px (dry-run)",
+                )
+                self._dry_drag_count = 0
+                self._dry_drag_total = 0
+            self._log("input", "end_drag (dry-run)")
+            return
+        if self._user32 is not None:
+            self._mouse_event(_MOUSEEVENTF_LEFTUP)
+        else:
+            self._pdi.mouseUp(button="left")
+
+    def _drag_move(self, pixels: int) -> None:
+        """ボタン保持中の相対移動だけを行う（mouse_event の相対デルタを小分け）。"""
+        if self._user32 is not None:
             remaining = int(pixels)
             step = 50 if remaining > 0 else -50
             while remaining != 0:
@@ -126,8 +152,32 @@ class InputDriver:
                 self._mouse_event(_MOUSEEVENTF_MOVE, dx=delta, dy=0)
                 remaining -= delta
                 time.sleep(0.008)
+        else:
+            self._pdi.moveRel(xOffset=int(pixels), yOffset=0, duration=0.05)
+
+    def drag_horizontal(self, pixels: int) -> None:
+        """カメラ回転用: 左ボタンを押しながらマウスを水平方向へドラッグする。
+
+        移動は mouse_event の相対デルタを小分けにして送る（実機で効いた方式）。
+        相対デルタはゲームのカメラ入力がそのまま読むため、カーソルの現在位置に
+        依存せず回転する。符号の意味は walker 側の steering_sign で吸収する。
+        begin_drag 中はボタンの押し直しをせず、移動だけを送る。
+        """
+        if pixels == 0:
+            return
+        if self.dry_run:
+            # 1回ごとに記録すると status のイベント履歴が埋まるため、集約して end_drag で出す
+            self._dry_drag_count += 1
+            self._dry_drag_total += int(pixels)
+            return
+        if self._drag_held:
+            self._drag_move(pixels)
+            return
+        self.begin_drag()
+        try:
+            self._drag_move(pixels)
         finally:
-            self._mouse_event(_MOUSEEVENTF_LEFTUP)
+            self.end_drag()
 
     def click(self, x: int, y: int) -> None:
         if self.dry_run:

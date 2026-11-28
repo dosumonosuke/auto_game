@@ -113,6 +113,7 @@ class Walker:
 
         self._log("skill", f"walk_to_heading start heading={heading_deg} duration={duration_sec}s")
         self._focus_game_area()
+        self._driver.begin_drag()  # 歩行中もボタン保持でステアリング（攻撃連打の防止）
         self._driver.key_down(self._key_forward)
         try:
             while True:
@@ -155,6 +156,7 @@ class Walker:
                 time.sleep(interval)
         finally:
             self._driver.key_up(self._key_forward)
+            self._driver.end_drag()
 
         if result == "stuck" and unstuck_hook is not None:
             # 将来用フック: 頭脳側の判断でスタック解除を試す場合に使う（v0.1 既定は未接続）
@@ -205,27 +207,32 @@ class Walker:
         result = "timeout"  # 目標に到達したときだけ "done" にする（結果の読み違い防止）
         self._log("skill", f"turn_to_heading start heading={heading_deg}")
         self._focus_game_area()
-        while time.monotonic() - start < timeout_sec:
-            if should_stop and should_stop():
-                result = "stopped"
-                break
-            frame = self._minimap_frame()
-            if frame is None:
-                result = "no_frame"
-                break
-            est = self._analyzer.estimate_heading(frame)
-            if est is None:
-                result = "heading_unknown"
-                break
-            last_heading = est.heading_deg
-            err = heading_error(heading_deg, est.heading_deg)
-            if abs(err) <= self._deadband_deg:
-                result = "done"
-                break
-            px = int(err * self._px_per_degree * self._steering_sign)
-            px = max(-480, min(480, px))  # 1回のドラッグ量に上限（暴走防止）
-            self._driver.drag_horizontal(px)
-            time.sleep(interval)
+        # ボタンは押しっぱなしで保持し、移動だけを送り続ける（攻撃連打の防止）
+        self._driver.begin_drag()
+        try:
+            while time.monotonic() - start < timeout_sec:
+                if should_stop and should_stop():
+                    result = "stopped"
+                    break
+                frame = self._minimap_frame()
+                if frame is None:
+                    result = "no_frame"
+                    break
+                est = self._analyzer.estimate_heading(frame)
+                if est is None:
+                    result = "heading_unknown"
+                    break
+                last_heading = est.heading_deg
+                err = heading_error(heading_deg, est.heading_deg)
+                if abs(err) <= self._deadband_deg:
+                    result = "done"
+                    break
+                px = int(err * self._px_per_degree * self._steering_sign)
+                px = max(-480, min(480, px))  # 1回のドラッグ量に上限（暴走防止）
+                self._driver.drag_horizontal(px)
+                time.sleep(interval)
+        finally:
+            self._driver.end_drag()
         self._log("skill", f"turn_to_heading end result={result}")
         return {"result": result, "last_heading": last_heading}
 

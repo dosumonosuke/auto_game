@@ -48,11 +48,11 @@
   "status_file": "local_operator/out/status.json",
   "stop_file": "local_operator/STOP",
   "walker": {
-    "_comment": "要校正: px_per_degree と steering_sign はカメラ回転の効き具合と向き",
+    "_comment": "steering_sign=-1 は 2026-11-29 実機実測（右ドラッグで方位が減少）。px_per_degree は引き続き要校正",
     "control_hz": 10,
     "deadband_deg": 12,
     "px_per_degree": 6,
-    "steering_sign": 1,
+    "steering_sign": -1,
     "stuck_seconds": 2.5,
     "recover_attempts": 2,
     "recover_back_sec": 0.4,

@@ -40,7 +40,7 @@ DEFAULT_CONFIG = {
         "arrow_hsv_low": [90, 90, 190],
         "arrow_hsv_high": [104, 255, 255],
     },
-    "walker": {"control_hz": 10, "deadband_deg": 12, "px_per_degree": 6, "steering_sign": 1, "stuck_seconds": 2.5},
+    "walker": {"control_hz": 10, "deadband_deg": 12, "px_per_degree": 6, "steering_sign": -1, "stuck_seconds": 2.5},
     "keys": {"forward": "w", "left": "a", "right": "d", "back": "s", "interact": "f"},
     "interact": {"template_path": "local_operator/templates/f_prompt.png", "threshold": 0.85, "search_region": None},
     "commands_file": "local_operator/commands.json",
@@ -146,7 +146,7 @@ class Operator:
 
     def _write_status(self) -> None:
         status = {
-            "version": "0.3.2",
+            "version": "0.3.3",
             "state": self.state,
             "dry_run": self.dry_run,
             "current_command": self.current_command,

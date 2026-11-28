@@ -35,7 +35,7 @@ import numpy as np
 # 仮想世界: 偽の pydirectinput と偽の mss で「ゲーム画面」を再現する
 # ---------------------------------------------------------------------------
 
-WORLD_PX_PER_DEG = 8.0  # 仮想世界の真理: ドラッグ 8px で 1° 回転
+WORLD_PX_PER_DEG = 8.0  # 仮想世界の真理: ドラッグ 8px で 1° 回転（符号は実機実測に合わせ右ドラッグで方位減少）
 SCREEN_W, SCREEN_H = 1920, 1080
 MAP_CENTER = (140, 150)
 MAP_RADIUS = 93
@@ -85,7 +85,8 @@ class VirtualWorld:
     # --- 入力の反映（ゲームの物理として働く） ------------------------------
     def apply_drag(self, pixels: int) -> None:
         if self.mouse_down:
-            self.heading = (self.heading + pixels / WORLD_PX_PER_DEG) % 360.0
+            # 実機実測（2026-11-29 t4）: 右ドラッグで方位は減少する
+            self.heading = (self.heading - pixels / WORLD_PX_PER_DEG) % 360.0
 
     def tick(self, dt: float) -> None:
         if "w" in self.keys_held and not self.blocked:
@@ -195,7 +196,7 @@ BASE_CFG = {
         "arrow_hsv_low": [90, 90, 190],
         "arrow_hsv_high": [104, 255, 255],
     },
-    "walker": {"px_per_degree": 6, "steering_sign": 1, "deadband_deg": 12, "control_hz": 50},
+    "walker": {"px_per_degree": 6, "steering_sign": -1, "deadband_deg": 12, "control_hz": 50},
     "keys": {"forward": "w", "back": "s", "left": "a", "right": "d"},
 }
 
@@ -294,7 +295,7 @@ def test_real_snapshot() -> None:
     )
 
 
-def _make_walker(world: VirtualWorld, steering_sign: int = 1):
+def _make_walker(world: VirtualWorld, steering_sign: int = -1):
     from local_operator.capture import ScreenCapture
     from local_operator.input_driver import InputDriver
     from local_operator.minimap import MinimapAnalyzer
@@ -328,7 +329,7 @@ def test_turn(world: VirtualWorld) -> None:
 def test_turn_wrong_sign(world: VirtualWorld) -> None:
     world.heading = 10.0
     world.input_log.clear()
-    walker = _make_walker(world, steering_sign=-1)  # 世界の真理と逆の設定
+    walker = _make_walker(world, steering_sign=1)  # 世界の真理と逆の設定
     res = walker.turn_to_heading(100.0, timeout_sec=1.5)
     check(
         "turn wrong sign -> timeout (bounded)",
@@ -450,7 +451,7 @@ def test_operator_e2e(world: VirtualWorld, tmp: str) -> None:
     turn_events = [e for e in status["events"] if "turn result" in e["message"]]
     check(
         "operator turn result recorded",
-        len(turn_events) >= 1 and status["version"] == "0.3.2",
+        len(turn_events) >= 1 and status["version"] == "0.3.3",
         f"events={len(status['events'])} version={status.get('version')}",
     )
     snaps = [n for n in os.listdir(out_dir) if n.startswith("snap_")]
