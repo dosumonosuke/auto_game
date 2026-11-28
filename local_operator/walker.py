@@ -64,6 +64,26 @@ class Walker:
             return None
         return self._capture.grab(self._minimap_region)
 
+    def _focus_game_area(self) -> None:
+        """入力の宛先をゲーム画面に合わせる（実入力テストで必須）。
+
+        カーソルをキャプチャ対象モニターの中央へ移し、1回クリックして
+        ゲーム側にフォーカスを渡す。これをしないと、キー入力やドラッグが
+        手前の別ウィンドウ（コマンドプロンプト等）に行ってしまう。
+        中央クリックはフィールド画面では通常攻撃1回分に相当するが、
+        敵が正面にいなければ空振りで害はない。
+        """
+        if self._capture is None:
+            return
+        try:
+            info = self._capture.monitor_info()
+        except Exception:  # noqa: BLE001 - フォーカス補助の失敗でスキル全体は止めない
+            return
+        cx = int(info["left"]) + int(info["width"]) // 2
+        cy = int(info["top"]) + int(info["height"]) // 2
+        self._driver.move_to(cx, cy)
+        self._driver.click(cx, cy)
+
     # ------------------------------------------------------------------
     def walk_to_heading(
         self,
@@ -87,6 +107,7 @@ class Walker:
         recoveries_used = 0
 
         self._log("skill", f"walk_to_heading start heading={heading_deg} duration={duration_sec}s")
+        self._focus_game_area()
         self._driver.key_down(self._key_forward)
         try:
             while True:
@@ -177,6 +198,7 @@ class Walker:
         last_heading: Optional[float] = None
         result = "done"
         self._log("skill", f"turn_to_heading start heading={heading_deg}")
+        self._focus_game_area()
         while time.monotonic() - start < timeout_sec:
             if should_stop and should_stop():
                 result = "stopped"

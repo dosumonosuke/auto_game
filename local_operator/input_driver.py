@@ -57,14 +57,31 @@ class InputDriver:
         self.key_up(key)
 
     # --- マウス -----------------------------------------------------------
+    def move_to(self, x: int, y: int) -> None:
+        """カーソルを絶対座標へ移動する（クリックはしない）。"""
+        if self.dry_run:
+            self._log("input", f"move_to ({x}, {y}) (dry-run)")
+            return
+        self._pdi.moveTo(x=int(x), y=int(y))
+
     def drag_horizontal(self, pixels: int) -> None:
-        """カメラ回転用: マウスを水平方向へ相対移動する。符号の意味は要校正（walker 側で吸収）。"""
+        """カメラ回転用: 左ボタンを押しながらマウスを水平方向へドラッグする。
+
+        スターレイルのカメラは「ボタンを押したままのドラッグ」で回る。
+        ボタンなしの相対移動だけではカーソルが動くだけで回転しない
+        （2026-11-28 実入力テスト直前に判明した必須修正）。
+        符号の意味は要校正（walker 側の steering_sign で吸収）。
+        """
         if pixels == 0:
             return
         if self.dry_run:
             self._log("input", f"drag_horizontal {pixels}px (dry-run)")
             return
-        self._pdi.moveRel(xOffset=int(pixels), yOffset=0, duration=0.05)
+        self._pdi.mouseDown(button="left")
+        try:
+            self._pdi.moveRel(xOffset=int(pixels), yOffset=0, duration=0.05)
+        finally:
+            self._pdi.mouseUp(button="left")
 
     def click(self, x: int, y: int) -> None:
         if self.dry_run:
