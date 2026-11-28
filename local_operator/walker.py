@@ -1,0 +1,183 @@
+"""歩行スキル（「手足」の中心）。
+
+walk_to_heading: 指定したコンパス方位へ、カメラを回して向きを合わせ続けながら
+前進キーを押し続ける。移動検証（ミニマップのフレーム差分）で「進んでいない」
+状態が stuck_seconds 続いたらスタックと判定し、キーを離して停止・報告する。
+
+wall_follow: 壁沿い移動の補助。壁側へ軽く寄せ続けながら前進し、
+進みが止まったら壁と反対側へ小さく離れて再試行する（v0.1 では補助レベル）。
+
+実入力は InputDriver 経由のみ。dry-run 時は一切キーを送らない。
+緊急停止は should_stop() コールバック（STOP ファイル監視など）で受ける。
+"""
+from __future__ import annotations
+
+import time
+from typing import Callable, Optional
+
+from .capture import ScreenCapture
+from .input_driver import InputDriver
+from .minimap import MinimapAnalyzer, heading_error
+
+ShouldStop = Callable[[], bool]
+EventCallback = Callable[[str, str], None]
+
+
+class Walker:
+    def __init__(
+        self,
+        capture: Optional[ScreenCapture],
+        analyzer: MinimapAnalyzer,
+        driver: InputDriver,
+        config: dict,
+        event_cb: Optional[EventCallback] = None,
+    ) -> None:
+        self._capture = capture
+        self._analyzer = analyzer
+        self._driver = driver
+        wcfg = config.get("walker", {})
+        # --- 要校正パラメータ（実機で挙動を見て調整する） ---
+        self._px_per_degree = float(wcfg.get("px_per_degree", 6))
+        self._steering_sign = int(wcfg.get("steering_sign", 1))  # ドラッグ方向と回転方向の対応
+        # ----------------------------------------------------
+        self._deadband_deg = float(wcfg.get("deadband_deg", 12))
+        self._stuck_seconds = float(wcfg.get("stuck_seconds", 2.5))
+        self._control_hz = float(wcfg.get("control_hz", 10))
+        self._minimap_region = config.get("minimap", {}).get("region")
+        keys = config.get("keys", {})
+        self._key_forward = keys.get("forward", "w")
+        self._key_left = keys.get("left", "a")
+        self._key_right = keys.get("right", "d")
+        self._event_cb = event_cb
+
+    def _log(self, kind: str, detail: str) -> None:
+        if self._event_cb:
+            self._event_cb(kind, detail)
+
+    def _minimap_frame(self):
+        if self._capture is None:
+            return None
+        return self._capture.grab(self._minimap_region)
+
+    # ------------------------------------------------------------------
+    def walk_to_heading(
+        self,
+        heading_deg: float,
+        duration_sec: float,
+        should_stop: Optional[ShouldStop] = None,
+        unstuck_hook: Optional[Callable[[], None]] = None,
+    ) -> dict:
+        """指定方位へ duration_sec 歩き続ける。
+
+        戻り値: {"result": "done"|"stuck"|"stopped", "elapsed_sec": float,
+                  "last_heading": float|None}
+        スタック時は unstuck_hook が渡されていれば 1 回だけ呼ぶ
+        （ゲーム側の「スタック解除」の自動実行は v0.1 では行わない。既定は停止して報告）。
+        """
+        interval = 1.0 / self._control_hz
+        start = time.monotonic()
+        last_moving_at = start
+        last_heading: Optional[float] = None
+        result = "done"
+
+        self._log("skill", f"walk_to_heading start heading={heading_deg} duration={duration_sec}s")
+        self._driver.key_down(self._key_forward)
+        try:
+            while True:
+                now = time.monotonic()
+                elapsed = now - start
+                if elapsed >= duration_sec:
+                    break
+                if should_stop and should_stop():
+                    result = "stopped"
+                    break
+
+                frame = self._minimap_frame()
+                if frame is not None:
+                    est = self._analyzer.estimate_heading(frame)
+                    if est is not None:
+                        last_heading = est.heading_deg
+                        err = heading_error(heading_deg, est.heading_deg)
+                        if abs(err) > self._deadband_deg:
+                            px = int(err * self._px_per_degree * self._steering_sign)
+                            self._driver.drag_horizontal(px)
+                    shift = self._analyzer.update_movement(frame)
+                    if shift > 0.5:  # 画面が動いている = 進んでいる
+                        last_moving_at = now
+                    elif now - last_moving_at >= self._stuck_seconds:
+                        result = "stuck"
+                        self._log("skill", "stuck detected: no movement while walking")
+                        break
+                time.sleep(interval)
+        finally:
+            self._driver.key_up(self._key_forward)
+
+        if result == "stuck" and unstuck_hook is not None:
+            # 将来用フック: 頭脳側の判断でスタック解除を試す場合に使う（v0.1 既定は未接続）
+            unstuck_hook()
+
+        self._log("skill", f"walk_to_heading end result={result}")
+        return {
+            "result": result,
+            "elapsed_sec": round(time.monotonic() - start, 2),
+            "last_heading": last_heading,
+        }
+
+    # ------------------------------------------------------------------
+    def wall_follow(
+        self,
+        side: str,
+        duration_sec: float,
+        should_stop: Optional[ShouldStop] = None,
+    ) -> dict:
+        """壁沿い移動の補助。side は "left"（左の壁に沿う）または "right"。
+
+        壁側の横移動キーを短く刻んで当て続けながら前進する。
+        進みが止まったら反対側へ 0.3 秒離れてから再開する（壁の角・障害物の回避の初歩）。
+        """
+        if side not in ("left", "right"):
+            raise ValueError("side は 'left' か 'right' を指定してください")
+        strafe_toward = self._key_left if side == "left" else self._key_right
+        strafe_away = self._key_right if side == "left" else self._key_left
+
+        interval = 1.0 / self._control_hz
+        start = time.monotonic()
+        last_moving_at = start
+        last_strafe_at = 0.0
+        result = "done"
+
+        self._log("skill", f"wall_follow start side={side} duration={duration_sec}s")
+        self._driver.key_down(self._key_forward)
+        try:
+            while True:
+                now = time.monotonic()
+                if now - start >= duration_sec:
+                    break
+                if should_stop and should_stop():
+                    result = "stopped"
+                    break
+
+                # 壁側へ軽く寄せ続ける
+                if now - last_strafe_at >= 0.6:
+                    self._driver.press(strafe_toward, hold_sec=0.12)
+                    last_strafe_at = now
+
+                frame = self._minimap_frame()
+                if frame is not None:
+                    shift = self._analyzer.update_movement(frame)
+                    if shift > 0.5:
+                        last_moving_at = now
+                    elif now - last_moving_at >= 1.0:
+                        # 進めていない: 壁から少し離れて仕切り直す
+                        self._driver.press(strafe_away, hold_sec=0.3)
+                        last_moving_at = now
+                    elif now - last_moving_at >= self._stuck_seconds:
+                        result = "stuck"
+                        self._log("skill", "wall_follow stuck detected")
+                        break
+                time.sleep(interval)
+        finally:
+            self._driver.key_up(self._key_forward)
+
+        self._log("skill", f"wall_follow end result={result}")
+        return {"result": result, "elapsed_sec": round(time.monotonic() - start, 2)}

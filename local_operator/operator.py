@@ -1,0 +1,270 @@
+"""ローカル操作係のメインループ（operator）。
+
+役割:
+- 頭脳（Muse）が書く commands.json（ゴールキュー）を読み、スキルを順に実行する。
+- 実行状態を status.json に書き続ける（頭脳側はこれとスナップショットを見て判断する）。
+- 定期的に画面スナップショット PNG を out/ に保存する。
+- STOP ファイルが置かれたら即座に現在のスキルを止める（緊急停止）。
+
+安全策:
+- 既定は dry-run（config の "dry_run": true）。dry-run では実入力を一切送らない。
+- ガチャ・課金・支払いに関するコマンド種別は存在しない（設計上、受け付けない）。
+
+使い方（リポジトリのルートから）:
+    python -m local_operator.operator --config local_operator/config.json
+
+config.json が無い場合は config.example.json 相当の内蔵既定値で起動し、
+dry-run が強制される。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import time
+from datetime import datetime
+from typing import Optional
+
+from .capture import ScreenCapture
+from .input_driver import InputDriver
+from .interact import InteractDetector
+from .minimap import MinimapAnalyzer
+from .walker import Walker
+
+# 内蔵既定値（config が無い場合のフォールバック。dry-run 固定）
+DEFAULT_CONFIG = {
+    "dry_run": True,
+    "monitor_index": 1,
+    "minimap": {"region": {"left": 24, "top": 24, "width": 220, "height": 220}},
+    "walker": {"control_hz": 10, "deadband_deg": 12, "px_per_degree": 6, "steering_sign": 1, "stuck_seconds": 2.5},
+    "keys": {"forward": "w", "left": "a", "right": "d", "back": "s", "interact": "f"},
+    "interact": {"template_path": "local_operator/templates/f_prompt.png", "threshold": 0.85, "search_region": None},
+    "commands_file": "local_operator/commands.json",
+    "status_file": "local_operator/out/status.json",
+    "out_dir": "local_operator/out",
+    "stop_file": "local_operator/STOP",
+    "snapshot_interval_sec": 5,
+    "poll_interval_sec": 0.5,
+    "max_snapshots": 20,
+}
+
+
+def _now_iso() -> str:
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def load_config(path: Optional[str]) -> dict:
+    """config を読み、内蔵既定値とマージして返す。ファイルが無ければ既定値のみ。"""
+    config = json.loads(json.dumps(DEFAULT_CONFIG))  # deep copy
+    if path and os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            user_cfg = json.load(f)
+        for key, value in user_cfg.items():
+            if isinstance(value, dict) and isinstance(config.get(key), dict):
+                config[key].update(value)
+            else:
+                config[key] = value
+    elif path:
+        print(f"[operator] config not found: {path} -> built-in defaults (dry-run forced)")
+        config["dry_run"] = True
+    return config
+
+
+class Operator:
+    def __init__(self, config: dict) -> None:
+        self.config = config
+        self.dry_run = bool(config.get("dry_run", True))
+        self.events: list = []
+        self.state = "idle"
+        self.current_command: Optional[dict] = None
+        self.last_snapshot: Optional[str] = None
+        self._processed_ids: set = set()
+        self._last_snapshot_at = 0.0
+
+        os.makedirs(config["out_dir"], exist_ok=True)
+
+        # キャプチャは失敗しても起動は続ける（dry-run の動作確認を妨げない）
+        self.capture: Optional[ScreenCapture] = None
+        try:
+            self.capture = ScreenCapture(monitor_index=int(config.get("monitor_index", 1)))
+        except Exception as exc:  # noqa: BLE001 - 起動継続のための意図的な広い捕捉
+            self._event("system", f"capture unavailable: {exc}")
+
+        self.driver = InputDriver(dry_run=self.dry_run, event_cb=self._event)
+        self.analyzer = MinimapAnalyzer(config)
+        self.walker = Walker(self.capture, self.analyzer, self.driver, config, event_cb=self._event)
+        self.detector = InteractDetector(config, event_cb=self._event)
+        self._interact_key = config.get("keys", {}).get("interact", "f")
+
+    # --- 基盤 -------------------------------------------------------------
+    def _event(self, kind: str, detail: str) -> None:
+        entry = {"ts": _now_iso(), "type": kind, "message": detail}
+        self.events.append(entry)
+        self.events = self.events[-100:]
+        print(f"[operator] {entry['ts']} {kind}: {detail}")
+
+    def _stop_requested(self) -> bool:
+        return os.path.exists(self.config["stop_file"])
+
+    def _write_status(self) -> None:
+        status = {
+            "version": "0.1.0",
+            "state": self.state,
+            "dry_run": self.dry_run,
+            "current_command": self.current_command,
+            "last_snapshot": self.last_snapshot,
+            "updated_at": _now_iso(),
+            "events": self.events,
+        }
+        path = self.config["status_file"]
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(status, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)  # 原子的に差し替える（読み手が壊れた JSON を掴まないように）
+
+    def _take_snapshot(self) -> None:
+        if self.capture is None:
+            return
+        now = time.monotonic()
+        if now - self._last_snapshot_at < float(self.config["snapshot_interval_sec"]):
+            return
+        self._last_snapshot_at = now
+        try:
+            frame = self.capture.grab()
+            name = "snap_" + datetime.now().strftime("%Y%m%d_%H%M%S") + ".png"
+            path = os.path.join(self.config["out_dir"], name)
+            ScreenCapture.save_png(frame, path)
+            self.last_snapshot = path
+            self._prune_snapshots()
+        except Exception as exc:  # noqa: BLE001
+            self._event("system", f"snapshot failed: {exc}")
+
+    def _prune_snapshots(self) -> None:
+        out_dir = self.config["out_dir"]
+        snaps = sorted(f for f in os.listdir(out_dir) if f.startswith("snap_") and f.endswith(".png"))
+        max_keep = int(self.config.get("max_snapshots", 20))
+        for old in snaps[:-max_keep] if len(snaps) > max_keep else []:
+            try:
+                os.remove(os.path.join(out_dir, old))
+            except OSError:
+                pass
+
+    # --- コマンド実行 -------------------------------------------------------
+    def _read_commands(self) -> list:
+        path = self.config["commands_file"]
+        if not os.path.exists(path):
+            return []
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+        except (json.JSONDecodeError, OSError):
+            return []  # 書き込み途中などは次ポーリングで再試行
+        return data.get("commands", [])
+
+    def _execute(self, command: dict) -> None:
+        ctype = command.get("type")
+        self.current_command = command
+        self.state = "running"
+        self._write_status()
+        try:
+            if ctype == "walk":
+                result = self.walker.walk_to_heading(
+                    heading_deg=float(command["heading"]),
+                    duration_sec=float(command.get("duration_sec", 5)),
+                    should_stop=self._stop_requested,
+                )
+                self._event("skill", f"walk result: {result}")
+                if result["result"] == "stuck":
+                    self.state = "stuck"
+            elif ctype == "wall_follow":
+                result = self.walker.wall_follow(
+                    side=str(command.get("side", "left")),
+                    duration_sec=float(command.get("duration_sec", 5)),
+                    should_stop=self._stop_requested,
+                )
+                self._event("skill", f"wall_follow result: {result}")
+                if result["result"] == "stuck":
+                    self.state = "stuck"
+            elif ctype == "interact":
+                self._do_interact()
+            elif ctype == "snapshot":
+                self._last_snapshot_at = 0.0
+                self._take_snapshot()
+            elif ctype == "wait":
+                self._wait(float(command.get("duration_sec", 1)))
+            elif ctype == "stop":
+                self.state = "stopped"
+            else:
+                # 未知の種別（ガチャ・課金など）は設計上ここに来ても実行しない
+                self._event("system", f"unknown command type ignored: {ctype}")
+        except Exception as exc:  # noqa: BLE001 - 1件の失敗でループ全体を止めない
+            self._event("error", f"command failed: {command} ({exc})")
+            self.state = "error"
+        finally:
+            if self.state == "running":
+                self.state = "idle"
+            self.current_command = None
+            self._write_status()
+
+    def _do_interact(self) -> None:
+        """F プロンプトが見えていれば F キーを押す。見えなければ何もしない。"""
+        if self.capture is None:
+            self._event("interact", "capture unavailable; skipped")
+            return
+        frame = self.capture.grab()
+        found = self.detector.find_prompt(frame)
+        if found is None:
+            self._event("interact", "F prompt not found; no input sent")
+            return
+        x, y, score = found
+        self._event("interact", f"F prompt found at ({x}, {y}) score={score:.2f}; pressing {self._interact_key}")
+        self.driver.press(self._interact_key)
+
+    def _wait(self, duration_sec: float) -> None:
+        end = time.monotonic() + duration_sec
+        while time.monotonic() < end:
+            if self._stop_requested():
+                return
+            time.sleep(0.1)
+
+    # --- メインループ -------------------------------------------------------
+    def run(self) -> None:
+        self._event("system", f"operator started (dry_run={self.dry_run})")
+        self._write_status()
+        try:
+            while True:
+                if self._stop_requested():
+                    if self.state != "stopped":
+                        self.state = "stopped"
+                        self._event("system", "STOP file detected; halting")
+                        self._write_status()
+                    time.sleep(float(self.config["poll_interval_sec"]))
+                    continue
+                elif self.state == "stopped":
+                    self.state = "idle"
+
+                self._take_snapshot()
+                for command in self._read_commands():
+                    cid = command.get("id")
+                    if cid is None or cid in self._processed_ids:
+                        continue
+                    self._processed_ids.add(cid)
+                    self._execute(command)
+                self._write_status()
+                time.sleep(float(self.config["poll_interval_sec"]))
+        except KeyboardInterrupt:
+            self._event("system", "interrupted by user (Ctrl+C)")
+            self.state = "stopped"
+            self._write_status()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="ローカル操作係（local_operator）")
+    parser.add_argument("--config", default="local_operator/config.json", help="設定ファイルのパス")
+    args = parser.parse_args()
+    config = load_config(args.config)
+    Operator(config).run()
+
+
+if __name__ == "__main__":
+    main()
