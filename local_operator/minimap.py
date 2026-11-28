@@ -30,9 +30,9 @@ class HeadingEstimate:
 class MinimapAnalyzer:
     def __init__(self, config: dict) -> None:
         cfg = config.get("minimap", {})
-        # --- 要校正パラメータ群（実機の表示に合わせて config で調整する） ---
-        self._hsv_low = np.array(cfg.get("arrow_hsv_low", [0, 0, 200]), dtype=np.uint8)
-        self._hsv_high = np.array(cfg.get("arrow_hsv_high", [179, 45, 255]), dtype=np.uint8)
+        # --- 校正パラメータ群（既定値は 2026-11-28 実機実測のシアン矢印用） ---
+        self._hsv_low = np.array(cfg.get("arrow_hsv_low", [90, 90, 190]), dtype=np.uint8)
+        self._hsv_high = np.array(cfg.get("arrow_hsv_high", [104, 255, 255]), dtype=np.uint8)
         self._center_radius_ratio = float(cfg.get("center_radius_ratio", 0.38))
         self._min_arrow_pixels = int(cfg.get("min_arrow_pixels", 12))
         # ------------------------------------------------------------------

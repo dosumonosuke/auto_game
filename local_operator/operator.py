@@ -35,7 +35,11 @@ from .walker import Walker
 DEFAULT_CONFIG = {
     "dry_run": True,
     "monitor_index": 1,
-    "minimap": {"region": {"left": 24, "top": 24, "width": 220, "height": 220}},
+    "minimap": {
+        "region": {"left": 47, "top": 57, "width": 186, "height": 186},
+        "arrow_hsv_low": [90, 90, 190],
+        "arrow_hsv_high": [104, 255, 255],
+    },
     "walker": {"control_hz": 10, "deadband_deg": 12, "px_per_degree": 6, "steering_sign": 1, "stuck_seconds": 2.5},
     "keys": {"forward": "w", "left": "a", "right": "d", "back": "s", "interact": "f"},
     "interact": {"template_path": "local_operator/templates/f_prompt.png", "threshold": 0.85, "search_region": None},
@@ -54,11 +58,23 @@ def _now_iso() -> str:
 
 
 def load_config(path: Optional[str]) -> dict:
-    """config を読み、内蔵既定値とマージして返す。ファイルが無ければ既定値のみ。"""
+    """config を読み、内蔵既定値とマージして返す。ファイルが無ければ既定値のみ。
+
+    ファイルが壊れている（JSON として読めない）場合も、生の例外で落とさず
+    既定値＋dry-run 強制で起動する（利用者が画面の赤字で詰まらないように）。
+    BOM 付きで保存されたファイルも読めるよう utf-8-sig で開く。
+    """
     config = json.loads(json.dumps(DEFAULT_CONFIG))  # deep copy
     if path and os.path.exists(path):
-        with open(path, encoding="utf-8") as f:
-            user_cfg = json.load(f)
+        try:
+            with open(path, encoding="utf-8-sig") as f:
+                user_cfg = json.load(f)
+            if not isinstance(user_cfg, dict):
+                raise ValueError("config root is not an object")
+        except (json.JSONDecodeError, ValueError, OSError) as exc:
+            print(f"[operator] config unreadable: {path} ({exc}) -> built-in defaults (dry-run forced)")
+            config["dry_run"] = True
+            return config
         for key, value in user_cfg.items():
             if isinstance(value, dict) and isinstance(config.get(key), dict):
                 config[key].update(value)
@@ -78,10 +94,26 @@ class Operator:
         self.state = "idle"
         self.current_command: Optional[dict] = None
         self.last_snapshot: Optional[str] = None
-        self._processed_ids: set = set()
         self._last_snapshot_at = 0.0
 
         os.makedirs(config["out_dir"], exist_ok=True)
+
+        # 実行済みコマンド ID の永続化（再起動時に同じ commands.json を再実行しないため）
+        self._processed_ids_path = os.path.join(config["out_dir"], "processed_ids.json")
+        self._processed_ids: set = set()
+        try:
+            if os.path.exists(self._processed_ids_path):
+                with open(self._processed_ids_path, encoding="utf-8-sig") as f:
+                    saved = json.load(f)
+                if isinstance(saved, list):
+                    self._processed_ids = set(saved)
+        except (json.JSONDecodeError, OSError):
+            self._processed_ids = set()
+
+        # monitor_index=0（仮想画面）はミニマップ座標がずれるため使わない
+        if int(config.get("monitor_index", 1)) == 0:
+            config["monitor_index"] = 1
+            self._event("system", "monitor_index 0 is not allowed; using 1")
 
         # キャプチャは失敗しても起動は続ける（dry-run の動作確認を妨げない）
         self.capture: Optional[ScreenCapture] = None
@@ -114,7 +146,7 @@ class Operator:
 
     def _write_status(self) -> None:
         status = {
-            "version": "0.2.3",
+            "version": "0.3.0",
             "state": self.state,
             "dry_run": self.dry_run,
             "current_command": self.current_command,
@@ -122,7 +154,8 @@ class Operator:
             "updated_at": _now_iso(),
             "events": self.events,
         }
-        path = self.config["status_file"]
+        # status_file が設定に無い場合は out_dir から組み立てる（設定欠落で全体が落ちないように）
+        path = self.config.get("status_file") or os.path.join(self.config["out_dir"], "status.json")
         # プロセスごとに別の一時ファイル名にする（複数起動時の衝突回避）
         tmp = f"{path}.{os.getpid()}.tmp"
         with open(tmp, "w", encoding="utf-8") as f:
@@ -176,16 +209,30 @@ class Operator:
                 pass
 
     # --- コマンド実行 -------------------------------------------------------
+    def _save_processed_ids(self) -> None:
+        try:
+            tmp = f"{self._processed_ids_path}.{os.getpid()}.tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(sorted(self._processed_ids, key=str), f)
+            os.replace(tmp, self._processed_ids_path)
+        except OSError:
+            pass  # 保存できなくても本体ループは止めない
+
     def _read_commands(self) -> list:
         path = self.config["commands_file"]
         if not os.path.exists(path):
             return []
         try:
-            with open(path, encoding="utf-8") as f:
+            with open(path, encoding="utf-8-sig") as f:
                 data = json.load(f)
         except (json.JSONDecodeError, OSError):
             return []  # 書き込み途中などは次ポーリングで再試行
-        return data.get("commands", [])
+        if not isinstance(data, dict):
+            return []
+        commands = data.get("commands", [])
+        if not isinstance(commands, list):
+            return []
+        return [c for c in commands if isinstance(c, dict)]
 
     def _execute(self, command: dict) -> None:
         ctype = command.get("type")
@@ -285,6 +332,7 @@ class Operator:
                     if cid is None or cid in self._processed_ids:
                         continue
                     self._processed_ids.add(cid)
+                    self._save_processed_ids()
                     self._execute(command)
                 self._write_status()
                 time.sleep(float(self.config["poll_interval_sec"]))

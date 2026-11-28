@@ -1,0 +1,463 @@
+"""ローカル操作係 シミュレーション検証スイート。
+
+実機（Windows PC＋ゲーム）が無くても、仮想世界（偽の画面と偽の入力）で
+操作係一式を実際に動かして検証するための自己完結テスト。
+
+実行方法（リポジトリのルートから）:
+    python -m local_operator.sim_check
+
+検証内容:
+  1. 方位推定の精度（合成矢印を 10°刻みで全周）
+  2. 実スナップショットの回帰（参照画像がある場合のみ）
+  3. 回転スキル: 目標方位への収束／符号が逆の設定では "timeout" で止まること
+  4. 歩行スキル: 前進と方位維持／壁に当たると自動復帰→"stuck" でキーを離すこと
+  5. 操作係の通し動作（dry-run）: コマンド実行・STOP・再起動で再実行しないこと
+  6. 設定まわりの異常系: 壊れた JSON・BOM 付きファイル・型違いの commands
+  7. F プロンプト検知: テンプレート有り／無し
+
+すべて合格すると "ALL CHECKS PASSED" と表示して終了コード 0 を返す。
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+import sys
+import tempfile
+import threading
+import time
+import types
+
+import cv2
+import numpy as np
+
+# ---------------------------------------------------------------------------
+# 仮想世界: 偽の pydirectinput と偽の mss で「ゲーム画面」を再現する
+# ---------------------------------------------------------------------------
+
+WORLD_PX_PER_DEG = 8.0  # 仮想世界の真理: ドラッグ 8px で 1° 回転
+SCREEN_W, SCREEN_H = 1920, 1080
+MAP_CENTER = (140, 150)
+MAP_RADIUS = 93
+ARROW_BGR = (254, 199, 3)  # 実測した矢印中心色（シアン）
+
+# 北向き矢印スプライト（中心原点、実測形状の近似: 先端・両翼・底辺ノッチ・尾）
+_SPRITE = np.array(
+    [[1, -11], [9, 5], [7, 11], [3, 6], [0, 3], [-10, 7]],
+    dtype=np.float64,
+)
+
+
+class VirtualWorld:
+    def __init__(self) -> None:
+        self.heading = 10.0
+        self.pos = np.array([500.0, 500.0])  # 世界座標（歩行で変化）
+        self.blocked = False  # True なら壁で進めない
+        self.keys_held: set = set()
+        self.mouse_down = False
+        self.input_log: list = []
+        rng = np.random.default_rng(42)
+        self._map_texture = rng.integers(30, 90, (1200, 1200, 3), dtype=np.uint8)
+
+    # --- 画面描画 ---------------------------------------------------------
+    def render(self, width: int = SCREEN_W, height: int = SCREEN_H) -> np.ndarray:
+        frame = np.full((height, width, 3), (24, 22, 30), dtype=np.uint8)
+        # ミニマップ: 円形クリップした地図テクスチャ（位置でスクロール）
+        x0 = int(self.pos[0]) % 600
+        y0 = int(self.pos[1]) % 600
+        patch = self._map_texture[y0 : y0 + 186, x0 : x0 + 186]
+        cx, cy = MAP_CENTER
+        yy, xx = np.mgrid[0:186, 0:186]
+        mask = (xx - 93) ** 2 + (yy - 93) ** 2 <= MAP_RADIUS**2
+        region = frame[cy - 93 : cy + 93, cx - 93 : cx + 93]
+        region[mask] = patch[mask]
+        cv2.circle(frame, MAP_CENTER, MAP_RADIUS, (120, 110, 100), 2)
+        # 矢印（heading 方向へ回転して描く）
+        theta = math.radians(self.heading)
+        rot = np.array(
+            [[math.cos(theta), -math.sin(theta)], [math.sin(theta), math.cos(theta)]]
+        )
+        pts = (_SPRITE @ rot.T + np.array([93, 93])).astype(np.int32)
+        crop = frame[cy - 93 : cy + 93, cx - 93 : cx + 93]
+        cv2.fillPoly(crop, [pts], ARROW_BGR)
+        return frame
+
+    # --- 入力の反映（ゲームの物理として働く） ------------------------------
+    def apply_drag(self, pixels: int) -> None:
+        if self.mouse_down:
+            self.heading = (self.heading + pixels / WORLD_PX_PER_DEG) % 360.0
+
+    def tick(self, dt: float) -> None:
+        if "w" in self.keys_held and not self.blocked:
+            theta = math.radians(self.heading)
+            self.pos += np.array([math.sin(theta), -math.cos(theta)]) * 60.0 * dt
+
+
+def install_fakes(world: VirtualWorld) -> None:
+    """pydirectinput と mss を仮想世界の物に差し替える（import 前に呼ぶ）。"""
+    pdi = types.ModuleType("pydirectinput")
+    pdi.FAILSAFE = True
+    pdi.keyDown = lambda k: (world.keys_held.add(k), world.input_log.append(("keyDown", k)))
+    pdi.keyUp = lambda k: (world.keys_held.discard(k), world.input_log.append(("keyUp", k)))
+
+    def _down(button="left"):
+        world.mouse_down = True
+        world.input_log.append(("mouseDown", button))
+
+    def _up(button="left"):
+        world.mouse_down = False
+        world.input_log.append(("mouseUp", button))
+
+    pdi.mouseDown = _down
+    pdi.mouseUp = _up
+    pdi.moveRel = lambda xOffset=0, yOffset=0, duration=0: (
+        world.apply_drag(int(xOffset)),
+        world.input_log.append(("moveRel", int(xOffset))),
+    )
+    pdi.moveTo = lambda x=None, y=None: world.input_log.append(("moveTo", x, y))
+    pdi.click = lambda x=None, y=None: world.input_log.append(("click", x, y))
+    sys.modules["pydirectinput"] = pdi
+
+    class _Shot:
+        def __init__(self, arr_bgra):
+            self._arr = arr_bgra
+
+        def __array__(self, dtype=None):
+            return self._arr.astype(dtype) if dtype else self._arr
+
+    class _FakeMSS:
+        monitors = [
+            {"left": 0, "top": 0, "width": 3840, "height": 1080},
+            {"left": 0, "top": 0, "width": SCREEN_W, "height": SCREEN_H},
+            {"left": 1920, "top": 0, "width": SCREEN_W, "height": SCREEN_H},
+        ]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def grab(self, region):
+            frame = world.render()
+            left = int(region["left"])
+            top = int(region["top"])
+            w = int(region["width"])
+            h = int(region["height"])
+            crop = frame[top : top + h, left : left + w]
+            bgra = np.dstack([crop, np.full((h, w), 255, dtype=np.uint8)])
+            return _Shot(bgra)
+
+    mss_mod = types.ModuleType("mss")
+    mss_mod.mss = _FakeMSS
+    sys.modules["mss"] = mss_mod
+
+
+# ---------------------------------------------------------------------------
+# チェック基盤
+# ---------------------------------------------------------------------------
+
+RESULTS: list = []
+
+
+def check(name: str, ok: bool, detail: str = "") -> None:
+    RESULTS.append((name, ok, detail))
+    print(f"[{'PASS' if ok else 'FAIL'}] {name} {detail}")
+
+
+BASE_CFG = {
+    "minimap": {
+        "region": {"left": 47, "top": 57, "width": 186, "height": 186},
+        "arrow_hsv_low": [90, 90, 190],
+        "arrow_hsv_high": [104, 255, 255],
+    },
+    "walker": {"px_per_degree": 6, "steering_sign": 1, "deadband_deg": 12, "control_hz": 50},
+    "keys": {"forward": "w", "back": "s", "left": "a", "right": "d"},
+}
+
+
+def ang_err(a: float, b: float) -> float:
+    return abs((a - b + 180.0) % 360.0 - 180.0)
+
+
+# ---------------------------------------------------------------------------
+# 各検証
+# ---------------------------------------------------------------------------
+
+def test_analyzer_sweep(world: VirtualWorld) -> None:
+    from local_operator.capture import ScreenCapture
+    from local_operator.minimap import MinimapAnalyzer
+
+    cap = ScreenCapture(monitor_index=1)
+    analyzer = MinimapAnalyzer(BASE_CFG)
+    region = BASE_CFG["minimap"]["region"]
+    errors = []
+    none_count = 0
+    for target in range(0, 360, 10):
+        world.heading = float(target)
+        est = analyzer.estimate_heading(cap.grab(region))
+        if est is None:
+            none_count += 1
+            continue
+        errors.append(ang_err(est.heading_deg, target))
+    within = sum(1 for e in errors if e <= 15.0)
+    flipped = sum(1 for e in errors if e > 90.0)
+    check(
+        "analyzer sweep (36 headings)",
+        none_count == 0 and within >= 34 and flipped == 0,
+        f"max_err={max(errors):.1f}deg within15={within}/36 none={none_count} flipped={flipped}",
+    )
+
+
+def test_real_snapshot() -> None:
+    path = os.environ.get(
+        "SIM_REF_SNAPSHOT",
+        os.path.expanduser("~/workspace/user/media_library/image/snap_20261128_214801.png"),
+    )
+    if not os.path.exists(path):
+        print("[SKIP] real snapshot regression (reference image not found)")
+        return
+    from local_operator.minimap import MinimapAnalyzer
+
+    img = cv2.imread(path)
+    crop = img[57 : 57 + 186, 47 : 47 + 186]
+    est = MinimapAnalyzer(BASE_CFG).estimate_heading(crop)
+    ok = est is not None and ang_err(est.heading_deg, 10.0) <= 12.0
+    check(
+        "real snapshot regression",
+        ok,
+        f"heading={None if est is None else round(est.heading_deg, 1)} (expected ~10)",
+    )
+
+
+def _make_walker(world: VirtualWorld, steering_sign: int = 1):
+    from local_operator.capture import ScreenCapture
+    from local_operator.input_driver import InputDriver
+    from local_operator.minimap import MinimapAnalyzer
+    from local_operator.walker import Walker
+
+    cfg = json.loads(json.dumps(BASE_CFG))
+    cfg["walker"]["steering_sign"] = steering_sign
+    driver = InputDriver(dry_run=False)  # 偽 pydirectinput が入っている
+    return Walker(ScreenCapture(monitor_index=1), MinimapAnalyzer(cfg), driver, cfg)
+
+
+def test_turn(world: VirtualWorld) -> None:
+    world.heading = 10.0
+    walker = _make_walker(world)
+    t0 = time.monotonic()
+    res = walker.turn_to_heading(100.0, timeout_sec=6.0)
+    elapsed = time.monotonic() - t0
+    check(
+        "turn converges",
+        res["result"] == "done" and ang_err(world.heading, 100.0) <= 12.0,
+        f"result={res['result']} world_heading={world.heading:.1f} elapsed={elapsed:.1f}s",
+    )
+    seq = [c[0] for c in world.input_log]
+    check(
+        "turn used button-held drag",
+        "mouseDown" in seq and "moveRel" in seq and "mouseUp" in seq,
+        f"first inputs={seq[:5]}",
+    )
+
+
+def test_turn_wrong_sign(world: VirtualWorld) -> None:
+    world.heading = 10.0
+    world.input_log.clear()
+    walker = _make_walker(world, steering_sign=-1)  # 世界の真理と逆の設定
+    res = walker.turn_to_heading(100.0, timeout_sec=1.5)
+    check(
+        "turn wrong sign -> timeout (bounded)",
+        res["result"] == "timeout",
+        f"result={res['result']} world_heading={world.heading:.1f}",
+    )
+
+
+def test_walk(world: VirtualWorld) -> None:
+    from local_operator.minimap import MinimapAnalyzer
+
+    world.heading = 100.0
+    world.blocked = False
+    world.pos = np.array([500.0, 500.0])
+    walker = _make_walker(world)
+    stop_flag = threading.Event()
+
+    def _ticker():
+        last = time.monotonic()
+        while not stop_flag.is_set():
+            now = time.monotonic()
+            world.tick(now - last)
+            last = now
+            time.sleep(0.02)
+
+    th = threading.Thread(target=_ticker, daemon=True)
+    th.start()
+    try:
+        res = walker.walk_to_heading(100.0, duration_sec=2.0)
+    finally:
+        stop_flag.set()
+    moved = float(np.linalg.norm(world.pos - np.array([500.0, 500.0])))
+    check(
+        "walk moves and finishes",
+        res["result"] == "done" and moved > 30.0 and "w" not in world.keys_held,
+        f"result={res['result']} moved={moved:.0f} heading={world.heading:.1f}",
+    )
+    _ = MinimapAnalyzer  # silence linter
+
+
+def test_walk_stuck(world: VirtualWorld) -> None:
+    world.heading = 100.0
+    world.blocked = True  # 壁: 前進しても画面が動かない
+    walker = _make_walker(world)
+    res = walker.walk_to_heading(100.0, duration_sec=30.0)
+    check(
+        "walk stuck -> auto recovery x2 -> stuck, key released",
+        res["result"] == "stuck" and res["recoveries"] == 2 and "w" not in world.keys_held,
+        f"result={res['result']} recoveries={res.get('recoveries')}",
+    )
+
+
+def test_config_robustness(tmp: str) -> None:
+    from local_operator.operator import load_config
+
+    bad = os.path.join(tmp, "bad.json")
+    with open(bad, "w", encoding="utf-8") as f:
+        f.write("{ this is not json")
+    cfg = load_config(bad)
+    check("malformed config -> defaults + dry-run", cfg["dry_run"] is True)
+
+    bom = os.path.join(tmp, "bom.json")
+    with open(bom, "wb") as f:
+        f.write(b'\xef\xbb\xbf{"dry_run": false, "monitor_index": 2}')
+    cfg = load_config(bom)
+    check(
+        "BOM config parsed",
+        cfg["dry_run"] is False and cfg["monitor_index"] == 2,
+        f"dry_run={cfg['dry_run']} monitor={cfg['monitor_index']}",
+    )
+
+
+def test_operator_e2e(world: VirtualWorld, tmp: str) -> None:
+    from local_operator.operator import Operator
+
+    out_dir = os.path.join(tmp, "out")
+    commands_path = os.path.join(tmp, "commands.json")
+    config = {
+        "dry_run": True,
+        "monitor_index": 1,
+        "commands_file": commands_path,
+        "out_dir": out_dir,
+        "stop_file": os.path.join(tmp, "STOP"),
+        "poll_interval_sec": 0.1,
+        "snapshot_interval_sec": 0.5,
+        "minimap": BASE_CFG["minimap"],
+        "walker": BASE_CFG["walker"],
+        "keys": BASE_CFG["keys"],
+        "interact": {},
+    }
+    with open(commands_path, "w", encoding="utf-8") as f:
+        json.dump(
+            {
+                "commands": [
+                    {"id": "e1", "type": "snapshot"},
+                    {"id": "e2", "type": "turn", "heading": 40, "timeout_sec": 3},
+                    {"id": "e3", "type": "wait", "duration_sec": 0.2},
+                ]
+            },
+            f,
+        )
+
+    op = Operator(config)
+    th = threading.Thread(target=op.run, daemon=True)
+    th.start()
+    deadline = time.monotonic() + 10
+    done = False
+    while time.monotonic() < deadline:
+        if os.path.exists(op._processed_ids_path):
+            with open(op._processed_ids_path, encoding="utf-8") as f:
+                if set(json.load(f)) >= {"e1", "e2", "e3"}:
+                    done = True
+                    break
+        time.sleep(0.2)
+    check("operator executes queued commands", done)
+    status_path = os.path.join(out_dir, "status.json")
+    with open(status_path, encoding="utf-8") as f:
+        status = json.load(f)
+    turn_events = [e for e in status["events"] if "turn result" in e["message"]]
+    check(
+        "operator turn result recorded",
+        len(turn_events) >= 1 and status["version"] == "0.3.0",
+        f"events={len(status['events'])} version={status.get('version')}",
+    )
+    snaps = [n for n in os.listdir(out_dir) if n.startswith("snap_")]
+    check("operator snapshots written", len(snaps) >= 1, f"count={len(snaps)}")
+
+    # STOP ファイルで stopped 状態になること
+    with open(config["stop_file"], "w") as f:
+        f.write("")
+    time.sleep(0.6)
+    with open(status_path, encoding="utf-8") as f:
+        status = json.load(f)
+    check("STOP file halts operator", status["state"] == "stopped", f"state={status['state']}")
+    os.remove(config["stop_file"])
+
+    # 再起動しても同じ commands.json を再実行しないこと（実行済み ID の永続化）
+    op2 = Operator(config)
+    check(
+        "restart does not re-execute commands",
+        {"e1", "e2", "e3"} <= op2._processed_ids,
+        f"processed={sorted(op2._processed_ids)}",
+    )
+
+    # 型違いの commands でも落ちないこと
+    with open(commands_path, "w", encoding="utf-8") as f:
+        f.write('{"commands": "not-a-list"}')
+    check("malformed commands tolerated", op2._read_commands() == [])
+
+
+def test_interact(tmp: str) -> None:
+    from local_operator.interact import InteractDetector
+
+    frame = np.full((400, 600, 3), (30, 30, 30), dtype=np.uint8)
+    patch = np.full((28, 28, 3), (230, 230, 230), dtype=np.uint8)
+    cv2.putText(patch, "F", (6, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (10, 10, 10), 2)
+    frame[200:228, 300:328] = patch
+    tpl_path = os.path.join(tmp, "f_prompt.png")
+    cv2.imwrite(tpl_path, cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY))
+    det = InteractDetector({"interact": {"template_path": tpl_path, "threshold": 0.9}})
+    found = det.find_prompt(frame)
+    check(
+        "F prompt detected",
+        found is not None and abs(found[0] - 314) <= 2 and abs(found[1] - 214) <= 2,
+        f"found={found}",
+    )
+    det2 = InteractDetector({"interact": {"template_path": os.path.join(tmp, "none.png")}})
+    check("F prompt missing template -> None", det2.find_prompt(frame) is None)
+
+
+def main() -> int:
+    world = VirtualWorld()
+    install_fakes(world)
+    tmp = tempfile.mkdtemp(prefix="sim_check_")
+
+    test_analyzer_sweep(world)
+    test_real_snapshot()
+    test_turn(world)
+    test_turn_wrong_sign(world)
+    test_walk(world)
+    test_walk_stuck(world)
+    test_config_robustness(tmp)
+    test_operator_e2e(world, tmp)
+    test_interact(tmp)
+
+    failed = [r for r in RESULTS if not r[1]]
+    print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} checks passed")
+    if failed:
+        print("FAILED:", ", ".join(name for name, _, _ in failed))
+        return 1
+    print("ALL CHECKS PASSED")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

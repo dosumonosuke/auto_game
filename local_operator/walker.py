@@ -99,6 +99,11 @@ class Walker:
         スタック時は unstuck_hook が渡されていれば 1 回だけ呼ぶ
         （ゲーム側の「スタック解除」の自動実行は v0.1 では行わない。既定は停止して報告）。
         """
+        if self._capture is None:
+            # 画面が読めない状態での実入力は危険なので、歩かずに報告する
+            self._log("skill", "walk_to_heading aborted: capture unavailable")
+            return {"result": "no_frame", "elapsed_sec": 0.0, "last_heading": None}
+
         interval = 1.0 / self._control_hz
         start = time.monotonic()
         last_moving_at = start
@@ -127,6 +132,7 @@ class Walker:
                         err = heading_error(heading_deg, est.heading_deg)
                         if abs(err) > self._deadband_deg:
                             px = int(err * self._px_per_degree * self._steering_sign)
+                            px = max(-480, min(480, px))  # 1回のドラッグ量に上限（暴走防止）
                             self._driver.drag_horizontal(px)
                     shift = self._analyzer.update_movement(frame)
                     if shift > 0.5:  # 画面が動いている = 進んでいる
@@ -142,7 +148,6 @@ class Walker:
                             self._recover(recoveries_used)
                             self._driver.key_down(self._key_forward)
                             last_moving_at = time.monotonic()
-                            start += 0.0  # 経過時間の扱いは変えない（残り時間で続行）
                             continue
                         result = "stuck"
                         self._log("skill", "stuck detected: no movement while walking (recovery exhausted)")
@@ -160,6 +165,7 @@ class Walker:
             "result": result,
             "elapsed_sec": round(time.monotonic() - start, 2),
             "last_heading": last_heading,
+            "recoveries": recoveries_used,
         }
 
     # ------------------------------------------------------------------
@@ -196,7 +202,7 @@ class Walker:
         interval = 1.0 / self._control_hz
         start = time.monotonic()
         last_heading: Optional[float] = None
-        result = "done"
+        result = "timeout"  # 目標に到達したときだけ "done" にする（結果の読み違い防止）
         self._log("skill", f"turn_to_heading start heading={heading_deg}")
         self._focus_game_area()
         while time.monotonic() - start < timeout_sec:
@@ -214,8 +220,10 @@ class Walker:
             last_heading = est.heading_deg
             err = heading_error(heading_deg, est.heading_deg)
             if abs(err) <= self._deadband_deg:
+                result = "done"
                 break
             px = int(err * self._px_per_degree * self._steering_sign)
+            px = max(-480, min(480, px))  # 1回のドラッグ量に上限（暴走防止）
             self._driver.drag_horizontal(px)
             time.sleep(interval)
         self._log("skill", f"turn_to_heading end result={result}")
@@ -235,6 +243,9 @@ class Walker:
         """
         if side not in ("left", "right"):
             raise ValueError("side は 'left' か 'right' を指定してください")
+        if self._capture is None:
+            self._log("skill", "wall_follow aborted: capture unavailable")
+            return {"result": "no_frame", "elapsed_sec": 0.0}
         strafe_toward = self._key_left if side == "left" else self._key_right
         strafe_away = self._key_right if side == "left" else self._key_left
 

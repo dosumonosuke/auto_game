@@ -35,7 +35,7 @@ def read_config() -> dict | None:
     if not CONFIG.exists():
         return None
     try:
-        return json.loads(CONFIG.read_text(encoding="utf-8"))
+        return json.loads(CONFIG.read_text(encoding="utf-8-sig"))
     except (json.JSONDecodeError, OSError):
         return None
 
@@ -285,6 +285,11 @@ class LauncherApp:
         if self.proc and self.proc.poll() is None:
             try:
                 STOP_FILE.touch()
+            except OSError:
+                pass
+            try:
+                # STOP で止めたうえで、子プロセス自体も終わらせる（残留防止）
+                self.proc.terminate()
             except OSError:
                 pass
         self.master.destroy()
