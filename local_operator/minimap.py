@@ -1,9 +1,11 @@
 """ミニマップ解析（「目」の解釈側）。
 
-想定している前提（いずれも実機での校正が必須＝要校正）:
-- ミニマップは画面上の固定矩形（config の minimap.region）に表示される。
-- プレイヤー矢印はミニマップ中央付近にあり、明るい色（低彩度・高明度）で描かれる。
-- 矢印ピクセルの重心が中央からずれる方向が、キャラクターの向きを表す。
+想定している前提（実機で検証済みのものを含む）:
+- ミニマップは画面上の固定矩形（config の minimap.region）に表示され、地図は回転しない
+  （2026-11-28 実機確認: 回転するのは中央の矢印だけ）。
+- プレイヤー矢印はミニマップ中央付近にあり、明るいシアン色で描かれる（実測 HSV は
+  docs/CALIBRATION.md）。向きは矢印スプライトの先端（tip）の方向で読む。
+  重心のずれで読む方式は実画像で約180度逆を示したため使わない。
 
 heading の定義: 0=北（マップ上）, 90=東, 180=南, 270=西（時計回り、度数法）。
 
@@ -39,7 +41,21 @@ class MinimapAnalyzer:
 
     # --- 向き推定 ---------------------------------------------------------
     def estimate_heading(self, minimap_bgr: np.ndarray) -> Optional[HeadingEstimate]:
-        """ミニマップ画像からプレイヤーの向きを推定する。検出できなければ None。"""
+        """ミニマップ画像からプレイヤーの向きを推定する。検出できなければ None。
+
+        方式（2026-11-28 実機スナップショットで検証して差し替え）:
+        当初の「マスク重心の中央からのずれ」方式は、矢印が真北を向いた実画像で
+        約180度（真逆）を示した。矢印スプライトは重心が底辺側に寄るためである。
+        また「最も遠い頂点ペアを底辺とする」方式も、スプライトの尾びれが最長軸を
+        ずらすため先端を取り違えた。現方式は矢印の底辺中央にある凹み（ノッチ）を
+        使う:
+          1. 最大の連結成分（＝矢印）の輪郭から凸包の欠損（convexity defect）を取る
+          2. 最も深い欠損点をノッチ（底辺中央）とみなす
+          3. ノッチから最も遠い凸包頂点を先端（tip）とし、重心から先端への
+             ベクトルを向きとする
+        実画像では真北で heading ≒ 10度、画像を90度ずつ回すと推定も90度ずつ
+        ずれることを確認済み（docs/CALIBRATION.md）。
+        """
         h, w = minimap_bgr.shape[:2]
         cx, cy = w / 2.0, h / 2.0
         radius = min(w, h) * self._center_radius_ratio
@@ -52,18 +68,46 @@ class MinimapAnalyzer:
         cv2.circle(circle, (int(cx), int(cy)), int(radius), 255, -1)
         mask = cv2.bitwise_and(mask, circle)
 
-        ys, xs = np.nonzero(mask)
-        if len(xs) < self._min_arrow_pixels:
+        # 最大の連結成分だけを矢印とみなす（小さな誤検出を捨てる）
+        num, labels, stats, cents = cv2.connectedComponentsWithStats(mask, connectivity=8)
+        if num <= 1:
+            return None
+        idx = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+        area = int(stats[idx, cv2.CC_STAT_AREA])
+        if area < self._min_arrow_pixels:
             return None
 
-        # 矢印ピクセルの重心と中央との差分ベクトル → 向き
-        dx = float(xs.mean() - cx)
-        dy = float(ys.mean() - cy)
+        # 矢印の輪郭から、底辺中央の凹み（ノッチ）を探す
+        comp = np.where(labels == idx, 255, 0).astype(np.uint8)
+        contours, _ = cv2.findContours(comp, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        if not contours:
+            return None
+        contour = max(contours, key=cv2.contourArea)
+        hull_idx = cv2.convexHull(contour, returnPoints=False)
+        if hull_idx is None or len(hull_idx) < 3:
+            return None
+        defects = cv2.convexityDefects(contour, hull_idx)
+        if defects is None:
+            return None
+        d = defects.reshape(-1, 4)
+        k = int(np.argmax(d[:, 3]))
+        depth = float(d[k, 3]) / 256.0
+        if depth < 3.0:
+            return None  # 凹みが浅く、底辺と先端の判別ができない
+        notch = contour[d[k, 2]][0].astype(np.float64)
+
+        # 先端 = ノッチから最も遠い凸包頂点
+        hull = cv2.convexHull(contour).reshape(-1, 2).astype(np.float64)
+        tip = hull[int(np.argmax(np.linalg.norm(hull - notch, axis=1)))]
+
+        # 重心から先端へのベクトル → 向き（画像座標: 北は -y。heading = atan2(dx, -dy)）
+        cen_x, cen_y = float(cents[idx][0]), float(cents[idx][1])
+        dx = float(tip[0] - cen_x)
+        dy = float(tip[1] - cen_y)
         if abs(dx) < 1e-6 and abs(dy) < 1e-6:
             return None
-        # 画像座標: 北は -y 方向。heading = atan2(dx, -dy)
         heading = (np.degrees(np.arctan2(dx, -dy)) + 360.0) % 360.0
-        return HeadingEstimate(heading_deg=float(heading), arrow_pixels=int(len(xs)))
+        return HeadingEstimate(heading_deg=float(heading), arrow_pixels=area)
 
     # --- 移動検知 ---------------------------------------------------------
     def update_movement(self, minimap_bgr: np.ndarray) -> float:

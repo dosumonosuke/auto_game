@@ -1,5 +1,5 @@
 {
-  "_comment": "ローカル操作係の設定サンプル。使うときは config.json にコピーして調整する。座標・色は 1920x1080 前提の仮値で、実機での校正が必須（要校正）。",
+  "_comment": "ローカル操作係の設定サンプル。使うときは config.json にコピーして調整する。1920x1080 前提。minimap の座標・色は 2026-11-28 に実機で実測済み（docs/CALIBRATION.md）、walker の回転量など一部は要校正。",
   "commands_file": "local_operator/commands.json",
   "dry_run": true,
   "interact": {
@@ -17,24 +17,24 @@
   },
   "max_snapshots": 20,
   "minimap": {
-    "_comment": "要校正: region はミニマップ表示矩形、arrow_hsv_* はプレイヤー矢印の色範囲（HSV）",
+    "_comment": "2026-11-28 実機スナップショットで実測: region はミニマップ円（中心(140,150)・直径約186px）、arrow_hsv_* は矢印の明るいシアン色の範囲。詳細は docs/CALIBRATION.md",
     "arrow_hsv_high": [
-      179,
-      45,
+      104,
+      255,
       255
     ],
     "arrow_hsv_low": [
-      0,
-      0,
-      200
+      90,
+      90,
+      190
     ],
     "center_radius_ratio": 0.38,
     "min_arrow_pixels": 12,
     "region": {
-      "height": 220,
-      "left": 24,
-      "top": 24,
-      "width": 220
+      "height": 186,
+      "left": 47,
+      "top": 57,
+      "width": 186
     }
   },
   "monitor_index": 1,
