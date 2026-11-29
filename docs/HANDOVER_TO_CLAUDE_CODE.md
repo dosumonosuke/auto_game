@@ -4,6 +4,15 @@ Claude Code への依頼用に、これまでの経緯・実装・失敗と原�
 
 ---
 
+## 作業対象リポジトリ（最初に確認してください）
+
+- リポジトリ：GitHub **`dosumonosuke/auto_game`**（公開） https://github.com/dosumonosuke/auto_game
+- 作業と成果物の push は、このリポジトリの **main ブランチ**に対して行ってください。
+- PC 側の配置先は `C:\muse\auto_game-main` です（リポジトリ直下の update_operator.bat が、main の内容をここへ配布します）。
+- 本ドキュメント自体も、このリポジトリの `docs/HANDOVER_TO_CLAUDE_CODE.md` として保存されています。
+
+---
+
 ## 0. このドキュメントでお願いしたいこと（結論）
 
 1. **入力方式の診断と提案**：Windows 上の Python プログラムから、ゲーム（崩壊：スターレイル）へキーボード／マウス入力を確実に届ける「正しい方法」を教えてください（第6章が核心です）。
