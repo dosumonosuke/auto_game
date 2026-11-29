@@ -1,1 +1,1 @@
-{"commands":[{"duration_sec":15,"id":"2026-11-29-dt-wait","type":"wait"},{"id":"2026-11-29-dt-1","pixels":240,"type":"drag_test"},{"id":"2026-11-29-dt-2","pixels":240,"type":"drag_test"},{"id":"2026-11-29-dt-3","pixels":-480,"type":"drag_test"}]}
+{"commands":[{"duration_sec":15,"id":"2026-11-29-dt2-wait","type":"wait"},{"id":"2026-11-29-dt2-1","pixels":240,"type":"drag_test"},{"id":"2026-11-29-dt2-2","pixels":240,"type":"drag_test"},{"id":"2026-11-29-dt2-3","pixels":-480,"type":"drag_test"}]}
