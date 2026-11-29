@@ -31,7 +31,10 @@ from .interact import InteractDetector
 from .minimap import MinimapAnalyzer
 from .walker import Walker
 
-OPERATOR_VERSION = "0.3.6"
+OPERATOR_VERSION = "0.3.7"
+
+# 実入力を送る命令種別（送る前に「入力が届く状況か」を確かめる）
+INPUT_COMMAND_TYPES = {"walk", "wall_follow", "turn", "drag_test", "key_test", "unstuck", "interact"}
 
 # この版の操作係が実行できる命令種別。ここに無い種別と、min_version が
 # 自分より新しい命令は「処理済みにせず保留」する（旧版の操作係が更新直後の
@@ -279,6 +282,15 @@ class Operator:
         self.state = "running"
         self._write_status()
         try:
+            if ctype in INPUT_COMMAND_TYPES and not self.dry_run:
+                # 送り先（前面のアプリ）と権限を毎回記録する（届かなかったときの切り分け用）
+                self._event("input", f"{ctype} target: {self.driver.describe_target()}")
+                reason = self.driver.blocked_reason()
+                if reason:
+                    # UIPI で捨てられると分かっている入力は送らない（「送ったのに動かない」を作らない）
+                    self._event("error", f"input_blocked_uipi: {ctype} not sent. {reason}")
+                    self.state = "blocked"
+                    return
             if ctype == "walk":
                 result = self.walker.walk_to_heading(
                     heading_deg=float(command["heading"]),
@@ -360,7 +372,17 @@ class Operator:
 
     # --- メインループ -------------------------------------------------------
     def run(self) -> None:
-        self._event("system", f"operator started (dry_run={self.dry_run})")
+        self._event("system", f"operator started v{OPERATOR_VERSION} (dry_run={self.dry_run})")
+        elevated = self.driver.operator_elevated()
+        if elevated is not None:
+            self._event("system", f"operator elevated (admin) = {elevated}")
+            if not elevated and not self.dry_run:
+                self._event(
+                    "system",
+                    "WARNING: operator is NOT running as admin. StarRail.exe runs as admin "
+                    "(requireAdministrator), so keys/mouse will be dropped by Windows (UIPI). "
+                    "Start with operator_start.bat (it asks for admin).",
+                )
         self._write_status()
         try:
             while True:

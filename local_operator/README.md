@@ -14,6 +14,11 @@
 | `operator_setup.bat` | 準備だけを行う（設定ファイル作成＋部品インストール） |
 | `operator_start_dryrun.bat` | ドライランで起動する |
 | `operator_stop.bat` | 緊急停止（STOPファイルを置く） |
+| `operator_start.bat` | 実入力で起動する。**自動で「管理者として実行」になります**（「はい」を押す）。残っている STOP ファイルは消してから起動 |
+| `input_check.bat` | 入力到達チェック（日本語の窓。段階1＝このPCで届くか、段階2＝ゲームに届くか。管理者で起動） |
+
+> **大事（v0.3.7〜）**：スターレイル本体は「管理者」で動くため、操作係も管理者で動かさないと、Windows がキー・マウス入力を黙って捨てます（UIPI）。
+> 実入力は必ず `operator_start.bat` / `input_check.bat`（どちらも自動で管理者になる）から起動してください。詳細は `docs/INPUT_DIAGNOSIS.md`。
 
 ※ .bat ファイルの中身は英語のみにしています（日本語入りの .bat は PC によって文字化けして壊れるため）。使い方の日本語はこの README と GUI 画面にあります。
 
@@ -77,7 +82,8 @@ v0.2 から、`walk` 中に詰まった場合は止まって報告する前に�
 | `minimap.py` | ミニマップから向き推定と移動検知（要校正） |
 | `walker.py` | 方位への連続歩行、壁沿い補助、スタック検知 |
 | `interact.py` | F プロンプトのテンプレートマッチング検知 |
-| `input_driver.py` | dry-run／実入力の切替点（実入力は pydirectinput） |
+| `input_driver.py` | dry-run／実入力の切替点（実入力は pydirectinput）。前面アプリと権限（UIPI）の診断もここ |
+| `input_check.py` | 入力到達チェックの GUI（結果は `out/input_check.json`） |
 | `config.example.json` | 設定サンプル。使うときは `config.json` にコピー |
 
 ## 安全について

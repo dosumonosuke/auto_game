@@ -35,6 +35,100 @@ def _get_user32():
     return ctypes.windll.user32
 
 
+# ---------------------------------------------------------------------------
+# 権限（UIPI）の診断
+#
+# 2026-11-30 判明: StarRail.exe はマニフェストで requireAdministrator（管理者で動く）。
+# Windows の UIPI により、通常権限のプロセスが SendInput / mouse_event で送った入力は、
+# 管理者権限で動いているウィンドウが前面にあるとき「黙って」捨てられる
+# （SendInput の戻り値・GetLastError にも出ない）。ブラウザ（通常権限）には届くのに
+# ゲームには届かない、という症状の正体。対策は操作係自身を管理者として実行すること。
+# ---------------------------------------------------------------------------
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_TOKEN_QUERY = 0x0008
+_TOKEN_ELEVATION = 20
+
+
+def is_process_elevated() -> Optional[bool]:
+    """この Python（操作係）自身が管理者権限で動いているか。Windows 以外は None。"""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def foreground_window_info() -> Optional[dict]:
+    """いま前面にあるウィンドウの情報（exe 名・タイトル・管理者で動いているか）。
+
+    elevated は True / False / None（調べられなかった）。通常権限から管理者プロセスの
+    トークンは開けないことが多いので、その場合は access_denied=True を付ける
+    （＝ほぼ確実に管理者で動いている）。Windows 以外・取得失敗時は None。
+    """
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        advapi32 = ctypes.windll.advapi32
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return None
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        length = user32.GetWindowTextLengthW(hwnd)
+        title_buf = ctypes.create_unicode_buffer(length + 1)
+        user32.GetWindowTextW(hwnd, title_buf, length + 1)
+        info = {"hwnd": int(hwnd), "pid": int(pid.value), "title": title_buf.value, "exe": None,
+                "elevated": None, "access_denied": False}
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        hproc = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+        if not hproc:
+            info["access_denied"] = True
+            return info
+        try:
+            size = wintypes.DWORD(1024)
+            name_buf = ctypes.create_unicode_buffer(1024)
+            if kernel32.QueryFullProcessImageNameW(hproc, 0, name_buf, ctypes.byref(size)):
+                info["exe"] = os.path.basename(name_buf.value)
+            token = wintypes.HANDLE()
+            if advapi32.OpenProcessToken(hproc, _TOKEN_QUERY, ctypes.byref(token)):
+                try:
+                    elevation = wintypes.DWORD()
+                    ret_len = wintypes.DWORD()
+                    if advapi32.GetTokenInformation(token, _TOKEN_ELEVATION, ctypes.byref(elevation),
+                                                    ctypes.sizeof(elevation), ctypes.byref(ret_len)):
+                        info["elevated"] = bool(elevation.value)
+                finally:
+                    kernel32.CloseHandle(token)
+            else:
+                info["access_denied"] = True
+        finally:
+            kernel32.CloseHandle(hproc)
+        return info
+    except Exception:  # noqa: BLE001 - 診断の失敗で本体を止めない
+        return None
+
+
+def uipi_block_reason(operator_elevated: Optional[bool], fg: Optional[dict]) -> Optional[str]:
+    """前面ウィンドウへの入力が UIPI で捨てられる状況なら、その理由（日本語）を返す。届くなら None。"""
+    if operator_elevated is None or operator_elevated or not fg:
+        return None
+    if fg.get("elevated") or fg.get("access_denied"):
+        exe = fg.get("exe") or "（不明なアプリ）"
+        return (f"前面のアプリ {exe} は管理者権限で動いていますが、操作係は通常権限です。"
+                "Windows の権限分離（UIPI）により入力は届きません。"
+                "操作係を「管理者として実行」で起動してください（operator_start.bat は自動でそうします）。")
+    return None
+
+
 class InputDriver:
     def __init__(self, dry_run: bool = True, event_cb: Optional[EventCallback] = None) -> None:
         self.dry_run = dry_run
@@ -66,6 +160,40 @@ class InputDriver:
     def _log(self, kind: str, detail: str) -> None:
         if self._event_cb:
             self._event_cb(kind, detail)
+
+    # --- 入力が届くかの事前診断 -------------------------------------------
+    def operator_elevated(self) -> Optional[bool]:
+        return is_process_elevated()
+
+    def foreground(self) -> Optional[dict]:
+        """前面ウィンドウの情報。実 Windows API を使っていないとき（sim の偽 user32 など）は None。"""
+        if self.dry_run or self._user32 is None or not hasattr(self._user32, "GetForegroundWindow"):
+            return None
+        return foreground_window_info()
+
+    def blocked_reason(self) -> Optional[str]:
+        """いま入力を送ると UIPI で捨てられる状況なら、その理由。届く（または判定不能）なら None。"""
+        if self.dry_run:
+            return None
+        fg = self.foreground()
+        if fg is None:
+            return None
+        return uipi_block_reason(self.operator_elevated(), fg)
+
+    def describe_target(self) -> str:
+        """ログ用: 入力の送り先（前面のアプリ）と、双方の権限の説明。"""
+        op = self.operator_elevated()
+        op_text = "admin" if op else ("normal" if op is False else "unknown")
+        fg = self.foreground()
+        if fg is None:
+            return f"operator={op_text}, foreground=unknown"
+        if fg.get("elevated") is True or fg.get("access_denied"):
+            fg_text = "admin"
+        elif fg.get("elevated") is False:
+            fg_text = "normal"
+        else:
+            fg_text = "unknown"
+        return f"operator={op_text}, foreground={fg.get('exe') or '?'} ({fg_text}) title={fg.get('title', '')[:40]!r}"
 
     # --- キー入力 ---------------------------------------------------------
     def key_down(self, key: str) -> None:

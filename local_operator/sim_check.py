@@ -499,7 +499,7 @@ def test_operator_e2e(world: VirtualWorld, tmp: str) -> None:
     turn_events = [e for e in status["events"] if "turn result" in e["message"]]
     check(
         "operator turn result recorded",
-        len(turn_events) >= 1 and status["version"] == "0.3.6",
+        len(turn_events) >= 1 and status["version"] == __import__("local_operator.operator", fromlist=["x"]).OPERATOR_VERSION,
         f"events={len(status['events'])} version={status.get('version')}",
     )
     snaps = [n for n in os.listdir(out_dir) if n.startswith("snap_")]
@@ -577,6 +577,81 @@ def test_operator_defer(world: VirtualWorld, tmp: str) -> None:
         f.write("")
 
 
+def test_uipi_reason() -> None:
+    """UIPI（権限分離）の判定: 通常権限の操作係 → 管理者のゲーム だけが「届かない」。"""
+    from local_operator.input_driver import uipi_block_reason
+
+    game_admin = {"exe": "StarRail.exe", "elevated": True, "access_denied": False}
+    game_denied = {"exe": "StarRail.exe", "elevated": None, "access_denied": True}
+    browser = {"exe": "chrome.exe", "elevated": False, "access_denied": False}
+    ok = (
+        uipi_block_reason(False, game_admin) is not None
+        and uipi_block_reason(False, game_denied) is not None
+        and uipi_block_reason(True, game_admin) is None
+        and uipi_block_reason(False, browser) is None
+        and uipi_block_reason(None, game_admin) is None
+        and uipi_block_reason(False, None) is None
+    )
+    check("uipi block reason (normal->admin blocked, admin->admin ok, ->browser ok)", ok)
+
+
+def test_operator_uipi_guard(world: VirtualWorld, tmp: str) -> None:
+    """UIPI で捨てられると分かっているときは、入力を送らずに blocked と記録する。"""
+    from local_operator.operator import Operator
+
+    sub = os.path.join(tmp, "uipi")
+    os.makedirs(sub, exist_ok=True)
+    out_dir = os.path.join(sub, "out")
+    commands_path = os.path.join(sub, "commands.json")
+    config = {
+        "dry_run": False,  # 偽 pydirectinput / 偽 user32 に向けた実入力モード
+        "monitor_index": 1,
+        "commands_file": commands_path,
+        "out_dir": out_dir,
+        "stop_file": os.path.join(sub, "STOP"),
+        "poll_interval_sec": 0.1,
+        "snapshot_interval_sec": 5,
+        "minimap": BASE_CFG["minimap"],
+        "walker": BASE_CFG["walker"],
+        "keys": BASE_CFG["keys"],
+        "interact": {},
+    }
+    with open(commands_path, "w", encoding="utf-8") as f:
+        json.dump({"commands": [{"id": "u1", "type": "key_test", "key": "w", "count": 3}]}, f)
+    op = Operator(config)
+    op.driver.blocked_reason = lambda: "test: game is admin, operator is not"
+    world.input_log.clear()
+    th = threading.Thread(target=op.run, daemon=True)
+    th.start()
+    time.sleep(1.2)
+    sent = [c for c in world.input_log if c[0] == "keyDown"]
+    with open(os.path.join(out_dir, "status.json"), encoding="utf-8") as f:
+        status = json.load(f)
+    blocked = [e for e in status["events"] if "input_blocked_uipi" in e["message"]]
+    check("blocked input is not sent and is logged", not sent and len(blocked) == 1 and "u1" in op._processed_ids,
+          f"sent={len(sent)} blocked_events={len(blocked)}")
+    with open(config["stop_file"], "w") as f:
+        f.write("")
+
+    # 届く状況（blocked_reason=None）なら普通に送る
+    sub2 = os.path.join(tmp, "uipi_ok")
+    os.makedirs(sub2, exist_ok=True)
+    config2 = dict(config, out_dir=os.path.join(sub2, "out"), commands_file=os.path.join(sub2, "commands.json"),
+                   stop_file=os.path.join(sub2, "STOP"))
+    with open(config2["commands_file"], "w", encoding="utf-8") as f:
+        json.dump({"commands": [{"id": "u2", "type": "key_test", "key": "w", "count": 3}]}, f)
+    op2 = Operator(config2)
+    op2.driver.blocked_reason = lambda: None
+    world.input_log.clear()
+    th2 = threading.Thread(target=op2.run, daemon=True)
+    th2.start()
+    time.sleep(2.0)
+    sent2 = [c for c in world.input_log if c == ("keyDown", "w")]
+    check("reachable input is sent", len(sent2) == 3, f"sent={len(sent2)}")
+    with open(config2["stop_file"], "w") as f:
+        f.write("")
+
+
 def test_interact(tmp: str) -> None:
     from local_operator.interact import InteractDetector
 
@@ -614,6 +689,8 @@ def main() -> int:
     test_config_robustness(tmp)
     test_operator_e2e(world, tmp)
     test_operator_defer(world, tmp)
+    test_uipi_reason()
+    test_operator_uipi_guard(world, tmp)
     test_interact(tmp)
 
     failed = [r for r in RESULTS if not r[1]]
