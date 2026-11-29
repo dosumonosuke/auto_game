@@ -146,7 +146,7 @@ class Operator:
 
     def _write_status(self) -> None:
         status = {
-            "version": "0.3.3",
+            "version": "0.3.4",
             "state": self.state,
             "dry_run": self.dry_run,
             "current_command": self.current_command,
@@ -265,6 +265,9 @@ class Operator:
                     should_stop=self._stop_requested,
                 )
                 self._event("skill", f"turn result: {result}")
+            elif ctype == "drag_test":
+                result = self.walker.drag_test(pixels=int(command["pixels"]))
+                self._event("skill", f"drag_test result: {result}")
             elif ctype == "unstuck":
                 result = self.walker.unstuck()
                 self._event("skill", f"unstuck result: {result}")

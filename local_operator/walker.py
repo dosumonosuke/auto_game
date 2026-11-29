@@ -205,6 +205,7 @@ class Walker:
         start = time.monotonic()
         last_heading: Optional[float] = None
         result = "timeout"  # 目標に到達したときだけ "done" にする（結果の読み違い防止）
+        trace: list[str] = []  # v0.3.4: 切り分け用に毎回の読みとドラッグを記録する
         self._log("skill", f"turn_to_heading start heading={heading_deg}")
         self._focus_game_area()
         # ボタンは押しっぱなしで保持し、移動だけを送り続ける（攻撃連打の防止）
@@ -224,17 +225,66 @@ class Walker:
                     break
                 last_heading = est.heading_deg
                 err = heading_error(heading_deg, est.heading_deg)
+                elapsed = time.monotonic() - start
                 if abs(err) <= self._deadband_deg:
+                    trace.append(f"{elapsed:.1f}s h={last_heading:.1f} err={err:+.1f} done")
                     result = "done"
                     break
                 px = int(err * self._px_per_degree * self._steering_sign)
                 px = max(-480, min(480, px))  # 1回のドラッグ量に上限（暴走防止）
+                trace.append(f"{elapsed:.1f}s h={last_heading:.1f} err={err:+.1f} px={px:+d}")
                 self._driver.drag_horizontal(px)
                 time.sleep(interval)
         finally:
             self._driver.end_drag()
+        self._log("skill", "turn trace: " + (" | ".join(trace) if trace else "(no readings)"))
         self._log("skill", f"turn_to_heading end result={result}")
         return {"result": result, "last_heading": last_heading}
+
+    # ------------------------------------------------------------------
+    def _sample_heading(self, samples: int = 3, interval_sec: float = 0.15) -> Optional[float]:
+        """現在方位を複数回読んで中央値を返す（1フレームの読み違いに強くする）。"""
+        vals: list[float] = []
+        for i in range(samples):
+            frame = self._minimap_frame()
+            if frame is not None:
+                est = self._analyzer.estimate_heading(frame)
+                if est is not None:
+                    vals.append(est.heading_deg)
+            if i + 1 < samples:
+                time.sleep(interval_sec)
+        if not vals:
+            return None
+        vals.sort()
+        return vals[len(vals) // 2]
+
+    def drag_test(self, pixels: int, settle_sec: float = 0.6) -> dict:
+        """校正用: ドラッグを1回だけ行い、回転量（符号と px/deg）を実測する。
+
+        ループで追いかけず「1回のドラッグ → 前後の方位の差」だけを見るので、
+        ゲイン（何 px で 1° 回るか）と符号を純粋に測れる。
+        """
+        if self._capture is None:
+            self._log("skill", "drag_test aborted: capture unavailable")
+            return {"result": "no_frame", "pixels": int(pixels), "before": None, "after": None, "delta": None}
+        self._log("skill", f"drag_test start pixels={int(pixels)}")
+        self._focus_game_area()
+        before = self._sample_heading()
+        if before is None:
+            self._log("skill", "drag_test end result=heading_unknown (before)")
+            return {"result": "heading_unknown", "pixels": int(pixels), "before": None, "after": None, "delta": None}
+        self._driver.drag_horizontal(int(pixels))
+        time.sleep(settle_sec)
+        after = self._sample_heading()
+        if after is None:
+            self._log("skill", "drag_test end result=heading_unknown (after)")
+            return {"result": "heading_unknown", "pixels": int(pixels), "before": before, "after": None, "delta": None}
+        delta = heading_error(after, before)
+        self._log(
+            "skill",
+            f"drag_test pixels={int(pixels)} before={before:.1f} after={after:.1f} delta={delta:+.1f}",
+        )
+        return {"result": "done", "pixels": int(pixels), "before": before, "after": after, "delta": delta}
 
     # ------------------------------------------------------------------
     def wall_follow(

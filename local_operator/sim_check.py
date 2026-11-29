@@ -295,7 +295,7 @@ def test_real_snapshot() -> None:
     )
 
 
-def _make_walker(world: VirtualWorld, steering_sign: int = -1):
+def _make_walker(world: VirtualWorld, steering_sign: int = -1, events: list | None = None):
     from local_operator.capture import ScreenCapture
     from local_operator.input_driver import InputDriver
     from local_operator.minimap import MinimapAnalyzer
@@ -304,12 +304,14 @@ def _make_walker(world: VirtualWorld, steering_sign: int = -1):
     cfg = json.loads(json.dumps(BASE_CFG))
     cfg["walker"]["steering_sign"] = steering_sign
     driver = InputDriver(dry_run=False)  # 偽 pydirectinput が入っている
-    return Walker(ScreenCapture(monitor_index=1), MinimapAnalyzer(cfg), driver, cfg)
+    event_cb = (lambda kind, detail: events.append((kind, detail))) if events is not None else None
+    return Walker(ScreenCapture(monitor_index=1), MinimapAnalyzer(cfg), driver, cfg, event_cb=event_cb)
 
 
 def test_turn(world: VirtualWorld) -> None:
     world.heading = 10.0
-    walker = _make_walker(world)
+    events: list = []
+    walker = _make_walker(world, events=events)
     t0 = time.monotonic()
     res = walker.turn_to_heading(100.0, timeout_sec=6.0)
     elapsed = time.monotonic() - t0
@@ -323,6 +325,33 @@ def test_turn(world: VirtualWorld) -> None:
         "turn used button-held drag",
         "mouseDown" in seq and "moveRel" in seq and "mouseUp" in seq,
         f"first inputs={seq[:5]}",
+    )
+    check(
+        "turn trace logged",
+        any("turn trace:" in detail and "h=" in detail for _, detail in events),
+        f"events={len(events)}",
+    )
+
+
+def test_drag_test(world: VirtualWorld) -> None:
+    world.heading = 10.0
+    world.input_log.clear()
+    events: list = []
+    walker = _make_walker(world, events=events)
+    res = walker.drag_test(240)
+    expected = -240.0 / WORLD_PX_PER_DEG  # 仮想世界では右ドラッグで方位が減る
+    ok = (
+        res["result"] == "done"
+        and res["before"] is not None
+        and abs(res["before"] - 10.0) <= 3.0
+        and res["delta"] is not None
+        and abs(res["delta"] - expected) <= 3.0
+    )
+    check("drag_test measures gain", ok, f"result={res} expected_delta={expected}")
+    check(
+        "drag_test logged",
+        any("drag_test pixels=240" in detail for _, detail in events),
+        f"events={len(events)}",
     )
 
 
@@ -451,7 +480,7 @@ def test_operator_e2e(world: VirtualWorld, tmp: str) -> None:
     turn_events = [e for e in status["events"] if "turn result" in e["message"]]
     check(
         "operator turn result recorded",
-        len(turn_events) >= 1 and status["version"] == "0.3.3",
+        len(turn_events) >= 1 and status["version"] == "0.3.4",
         f"events={len(status['events'])} version={status.get('version')}",
     )
     snaps = [n for n in os.listdir(out_dir) if n.startswith("snap_")]
@@ -510,6 +539,7 @@ def main() -> int:
     test_real_snapshot()
     test_turn(world)
     test_turn_wrong_sign(world)
+    test_drag_test(world)
     test_walk(world)
     test_walk_stuck(world)
     test_config_robustness(tmp)
