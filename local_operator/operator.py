@@ -31,6 +31,31 @@ from .interact import InteractDetector
 from .minimap import MinimapAnalyzer
 from .walker import Walker
 
+OPERATOR_VERSION = "0.3.6"
+
+# この版の操作係が実行できる命令種別。ここに無い種別と、min_version が
+# 自分より新しい命令は「処理済みにせず保留」する（旧版の操作係が更新直後の
+# 新命令を読み捨ててしまう事故を防ぐため）。
+KNOWN_COMMAND_TYPES = {
+    "walk",
+    "wall_follow",
+    "turn",
+    "drag_test",
+    "key_test",
+    "unstuck",
+    "interact",
+    "snapshot",
+    "wait",
+    "stop",
+}
+
+
+def _version_tuple(text: object) -> tuple:
+    try:
+        return tuple(int(p) for p in str(text).split("."))
+    except ValueError:
+        return (0,)
+
 # 内蔵既定値（config が無い場合のフォールバック。dry-run 固定）
 DEFAULT_CONFIG = {
     "dry_run": True,
@@ -101,6 +126,7 @@ class Operator:
         # 実行済みコマンド ID の永続化（再起動時に同じ commands.json を再実行しないため）
         self._processed_ids_path = os.path.join(config["out_dir"], "processed_ids.json")
         self._processed_ids: set = set()
+        self._deferred_ids: set = set()
         try:
             if os.path.exists(self._processed_ids_path):
                 with open(self._processed_ids_path, encoding="utf-8-sig") as f:
@@ -146,7 +172,7 @@ class Operator:
 
     def _write_status(self) -> None:
         status = {
-            "version": "0.3.5",
+            "version": OPERATOR_VERSION,
             "state": self.state,
             "dry_run": self.dry_run,
             "current_command": self.current_command,
@@ -233,6 +259,19 @@ class Operator:
         if not isinstance(commands, list):
             return []
         return [c for c in commands if isinstance(c, dict)]
+
+    def _is_runnable(self, command: dict) -> bool:
+        """この版の操作係がその命令を実行してよいか。
+
+        知らない種別、または min_version が自分の版より新しい命令は実行しない
+        （呼び出し側で「処理済みにせず保留」される）。
+        """
+        if command.get("type") not in KNOWN_COMMAND_TYPES:
+            return False
+        min_version = command.get("min_version")
+        if min_version is not None and _version_tuple(min_version) > _version_tuple(OPERATOR_VERSION):
+            return False
+        return True
 
     def _execute(self, command: dict) -> None:
         ctype = command.get("type")
@@ -339,6 +378,16 @@ class Operator:
                 for command in self._read_commands():
                     cid = command.get("id")
                     if cid is None or cid in self._processed_ids:
+                        continue
+                    if not self._is_runnable(command):
+                        # 自分の知らない種別／自分より新しい版向けの命令は
+                        # 処理済みにせず残す（新版の操作係が後で拾えるように）
+                        if cid not in self._deferred_ids:
+                            self._deferred_ids.add(cid)
+                            self._event(
+                                "system",
+                                f"command deferred (not for this operator): type={command.get('type')} id={cid}",
+                            )
                         continue
                     self._processed_ids.add(cid)
                     self._save_processed_ids()

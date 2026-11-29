@@ -499,7 +499,7 @@ def test_operator_e2e(world: VirtualWorld, tmp: str) -> None:
     turn_events = [e for e in status["events"] if "turn result" in e["message"]]
     check(
         "operator turn result recorded",
-        len(turn_events) >= 1 and status["version"] == "0.3.5",
+        len(turn_events) >= 1 and status["version"] == "0.3.6",
         f"events={len(status['events'])} version={status.get('version')}",
     )
     snaps = [n for n in os.listdir(out_dir) if n.startswith("snap_")]
@@ -526,6 +526,55 @@ def test_operator_e2e(world: VirtualWorld, tmp: str) -> None:
     with open(commands_path, "w", encoding="utf-8") as f:
         f.write('{"commands": "not-a-list"}')
     check("malformed commands tolerated", op2._read_commands() == [])
+
+
+def test_operator_defer(world: VirtualWorld, tmp: str) -> None:
+    """旧版の操作係が新命令を読み捨てないこと（未知の種別・新しい min_version は保留）。"""
+    from local_operator.operator import Operator
+
+    sub = os.path.join(tmp, "defer")
+    os.makedirs(sub, exist_ok=True)
+    out_dir = os.path.join(sub, "out")
+    commands_path = os.path.join(sub, "commands.json")
+    config = {
+        "dry_run": True,
+        "monitor_index": 1,
+        "commands_file": commands_path,
+        "out_dir": out_dir,
+        "stop_file": os.path.join(sub, "STOP"),
+        "poll_interval_sec": 0.1,
+        "snapshot_interval_sec": 0.5,
+        "minimap": BASE_CFG["minimap"],
+        "walker": BASE_CFG["walker"],
+        "keys": BASE_CFG["keys"],
+        "interact": {},
+    }
+    with open(commands_path, "w", encoding="utf-8") as f:
+        json.dump(
+            {
+                "commands": [
+                    {"id": "f1", "type": "future_cmd"},
+                    {"id": "f2", "type": "key_test", "min_version": "99.0.0"},
+                    {"id": "f3", "type": "wait", "duration_sec": 0.1},
+                ]
+            },
+            f,
+        )
+    op = Operator(config)
+    th = threading.Thread(target=op.run, daemon=True)
+    th.start()
+    time.sleep(1.5)
+    check(
+        "unknown/future commands deferred, not consumed",
+        "f3" in op._processed_ids and "f1" not in op._processed_ids and "f2" not in op._processed_ids,
+        f"processed={sorted(op._processed_ids)} deferred={sorted(op._deferred_ids)}",
+    )
+    with open(os.path.join(out_dir, "status.json"), encoding="utf-8") as f:
+        status = json.load(f)
+    deferred_events = [e for e in status["events"] if "deferred" in e["message"]]
+    check("deferral is logged", len(deferred_events) >= 1, f"events={len(status['events'])}")
+    with open(config["stop_file"], "w") as f:
+        f.write("")
 
 
 def test_interact(tmp: str) -> None:
@@ -564,6 +613,7 @@ def main() -> int:
     test_walk_stuck(world)
     test_config_robustness(tmp)
     test_operator_e2e(world, tmp)
+    test_operator_defer(world, tmp)
     test_interact(tmp)
 
     failed = [r for r in RESULTS if not r[1]]

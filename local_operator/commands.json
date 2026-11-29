@@ -1,1 +1,1 @@
-{"commands":[{"duration_sec":20,"id":"2026-11-29-kt1-wait","type":"wait"},{"count":5,"id":"2026-11-29-kt1-key","key":"w","type":"key_test"}]}
+{"commands":[{"duration_sec":20,"id":"2026-11-29-kt2-wait","min_version":"0.3.6","type":"wait"},{"count":5,"id":"2026-11-29-kt2-key","key":"w","min_version":"0.3.6","type":"key_test"}]}
