@@ -1,0 +1,3 @@
+# .bat files must keep CRLF line endings exactly as written (cmd.exe labels/goto can break with LF).
+# -text = store the bytes as-is, so the GitHub zip used by update_operator.bat also has CRLF.
+*.bat -text
