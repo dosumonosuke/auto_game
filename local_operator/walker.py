@@ -286,6 +286,21 @@ class Walker:
         )
         return {"result": "done", "pixels": int(pixels), "before": before, "after": after, "delta": delta}
 
+    def key_test(self, key: str = "w", count: int = 5, interval_sec: float = 0.3) -> dict:
+        """切り分け用: 指定キーを回数分だけ押す。画面キャプチャもフォーカス操作もしない。
+
+        ゲームではなくブラウザやメモ帳の入力欄で「合成キーがそもそも届くか」を
+        確認するための最小テスト。フォーカスは利用者が事前に合わせておく前提。
+        """
+        self._log("skill", f"key_test start key={key} count={int(count)}")
+        for _ in range(int(count)):
+            self._driver.key_down(key)
+            time.sleep(0.05)
+            self._driver.key_up(key)
+            time.sleep(interval_sec)
+        self._log("skill", f"key_test end: pressed {key} x{int(count)}")
+        return {"result": "done", "key": key, "count": int(count)}
+
     # ------------------------------------------------------------------
     def wall_follow(
         self,

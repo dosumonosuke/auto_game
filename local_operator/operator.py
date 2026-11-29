@@ -146,7 +146,7 @@ class Operator:
 
     def _write_status(self) -> None:
         status = {
-            "version": "0.3.4",
+            "version": "0.3.5",
             "state": self.state,
             "dry_run": self.dry_run,
             "current_command": self.current_command,
@@ -268,6 +268,12 @@ class Operator:
             elif ctype == "drag_test":
                 result = self.walker.drag_test(pixels=int(command["pixels"]))
                 self._event("skill", f"drag_test result: {result}")
+            elif ctype == "key_test":
+                result = self.walker.key_test(
+                    key=str(command.get("key", "w")),
+                    count=int(command.get("count", 5)),
+                )
+                self._event("skill", f"key_test result: {result}")
             elif ctype == "unstuck":
                 result = self.walker.unstuck()
                 self._event("skill", f"unstuck result: {result}")

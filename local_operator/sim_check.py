@@ -355,6 +355,25 @@ def test_drag_test(world: VirtualWorld) -> None:
     )
 
 
+def test_key_test(world: VirtualWorld) -> None:
+    world.input_log.clear()
+    events: list = []
+    walker = _make_walker(world, events=events)
+    res = walker.key_test(key="w", count=3, interval_sec=0.0)
+    downs = [c for c in world.input_log if c == ("keyDown", "w")]
+    ups = [c for c in world.input_log if c == ("keyUp", "w")]
+    check(
+        "key_test presses key",
+        res["result"] == "done" and len(downs) == 3 and len(ups) == 3,
+        f"result={res} downs={len(downs)} ups={len(ups)}",
+    )
+    check(
+        "key_test logged",
+        any("key_test end" in detail for _, detail in events),
+        f"events={len(events)}",
+    )
+
+
 def test_turn_wrong_sign(world: VirtualWorld) -> None:
     world.heading = 10.0
     world.input_log.clear()
@@ -480,7 +499,7 @@ def test_operator_e2e(world: VirtualWorld, tmp: str) -> None:
     turn_events = [e for e in status["events"] if "turn result" in e["message"]]
     check(
         "operator turn result recorded",
-        len(turn_events) >= 1 and status["version"] == "0.3.4",
+        len(turn_events) >= 1 and status["version"] == "0.3.5",
         f"events={len(status['events'])} version={status.get('version')}",
     )
     snaps = [n for n in os.listdir(out_dir) if n.startswith("snap_")]
@@ -540,6 +559,7 @@ def main() -> int:
     test_turn(world)
     test_turn_wrong_sign(world)
     test_drag_test(world)
+    test_key_test(world)
     test_walk(world)
     test_walk_stuck(world)
     test_config_robustness(tmp)
