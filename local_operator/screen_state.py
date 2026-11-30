@@ -57,6 +57,17 @@ _TEMPLATE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templa
 DIALOGUE_TEMPLATE = "dialogue_topright.png"
 DIALOGUE_SEARCH = (1360, 10, 1910, 110)  # x0, y0, x1, y1
 DIALOGUE_THRESHOLD = 0.75
+# 会話中は画面左上にも「ログ(L)・設定(M)」のボタンが出る。右上のボタン列が出ない会話
+# （2026-11-30 実機: 監視室で丹恒「行くぞ。」）でも、こちらは出ていた
+DIALOGUE_TEMPLATE2 = "dialogue_topleft.png"
+DIALOGUE_SEARCH2 = (0, 0, 400, 130)
+# 戦闘中は画面右上に、いつも同じボタンの列（倍速・オート・一時停止 ||）が出る（2026-11-30 実機の初戦闘）
+COMBAT_TEMPLATE = "combat_topright.png"
+COMBAT_SEARCH = (1540, 0, 1915, 100)  # x0, y0, x1, y1
+COMBAT_THRESHOLD = 0.75
+# 倍速・オートのボタンの位置（画面の座標、1920x1080）
+COMBAT_SPEED_BUTTON = (1660, 47)
+COMBAT_AUTO_BUTTON = (1762, 47)
 # 選択肢が出る場所（画面右寄り・会話文より上）
 CHOICE_REGION = (1200, 540, 1900, 840)
 
@@ -65,23 +76,18 @@ class ScreenStateReader:
     def __init__(self, config: dict) -> None:
         self._analyzer = MinimapAnalyzer(config)
         self._minimap_region = config.get("minimap", {}).get("region", {"left": 47, "top": 57, "width": 186, "height": 186})
-        self._dialogue_tpl = None
-        path = os.path.join(_TEMPLATE_DIR, DIALOGUE_TEMPLATE)
-        if os.path.exists(path):
-            tpl = cv2.imread(path, cv2.IMREAD_GRAYSCALE)
-            if tpl is not None:
-                self._dialogue_tpl = _edges(tpl)
+        self._dialogue_tpl = _load_template(DIALOGUE_TEMPLATE)
+        self._dialogue_tpl2 = _load_template(DIALOGUE_TEMPLATE2)
+        self._combat_tpl = _load_template(COMBAT_TEMPLATE)
 
     def dialogue_score(self, frame: np.ndarray) -> float:
-        """会話画面の右上のボタン列との一致度（0〜1）。テンプレートが無ければ 0"""
-        if self._dialogue_tpl is None:
-            return 0.0
-        x0, y0, x1, y1 = DIALOGUE_SEARCH
-        roi = _edges(cv2.cvtColor(frame[y0:y1, x0:x1], cv2.COLOR_BGR2GRAY))
-        if roi.shape[0] < self._dialogue_tpl.shape[0] or roi.shape[1] < self._dialogue_tpl.shape[1]:
-            return 0.0
-        res = cv2.matchTemplate(roi, self._dialogue_tpl, cv2.TM_CCOEFF_NORMED)
-        return float(res.max())
+        """会話画面の目印（右上のボタン列・左上のログ/設定ボタン）との一致度の高いほう（0〜1）"""
+        return max(_match(frame, self._dialogue_tpl, DIALOGUE_SEARCH),
+                   _match(frame, self._dialogue_tpl2, DIALOGUE_SEARCH2))
+
+    def combat_score(self, frame: np.ndarray) -> float:
+        """戦闘画面の右上のボタン列（倍速・オート・||）との一致度（0〜1）。テンプレートが無ければ 0"""
+        return _match(frame, self._combat_tpl, COMBAT_SEARCH)
 
     def classify(self, frame: np.ndarray) -> ScreenState:
         h, w = frame.shape[:2]
@@ -116,6 +122,11 @@ class ScreenStateReader:
                        if cx0 <= b[0] and b[2] <= cx1 and cy0 <= b[1] <= cy1 and len(t) >= 2]
             return ScreenState("dialogue", [f"dialogue buttons score={score:.2f}"], texts=texts, choices=choices)
 
+        # 4.6) 戦闘: 右上のボタン列（倍速・オート・||）
+        cscore = self.combat_score(frame)
+        if cscore >= COMBAT_THRESHOLD:
+            return ScreenState("combat", [f"combat buttons score={cscore:.2f}"], texts=texts)
+
         # 5) フィールド: ミニマップの矢印が読める
         r = self._minimap_region
         mini = frame[r["top"]:r["top"] + r["height"], r["left"]:r["left"] + r["width"]]
@@ -132,6 +143,25 @@ class ScreenStateReader:
             return ScreenState("combat", ["combat words"], quest_title, quest_obj, texts)
 
         return ScreenState("menu", ["no field/map/dialogue/combat cue"], quest_title, quest_obj, texts)
+
+
+def _load_template(name: str):
+    path = os.path.join(_TEMPLATE_DIR, name)
+    if not os.path.exists(path):
+        return None
+    tpl = cv2.imread(path, cv2.IMREAD_GRAYSCALE)
+    return _edges(tpl) if tpl is not None else None
+
+
+def _match(frame: np.ndarray, tpl, region) -> float:
+    if tpl is None:
+        return 0.0
+    x0, y0, x1, y1 = region
+    roi = _edges(cv2.cvtColor(frame[y0:y1, x0:x1], cv2.COLOR_BGR2GRAY))
+    if roi.shape[0] < tpl.shape[0] or roi.shape[1] < tpl.shape[1]:
+        return 0.0
+    res = cv2.matchTemplate(roi, tpl, cv2.TM_CCOEFF_NORMED)
+    return float(res.max())
 
 
 def _edges(gray: np.ndarray) -> np.ndarray:
@@ -166,11 +196,38 @@ def find_tutorial_highlight(frame: np.ndarray) -> Optional[Tuple[int, int]]:
         fill = area / float(w * h)
         # 光っている枠は「太くぼやけた光」なので fill≒0.1〜0.2。説明の吹き出しは細い線で fill≒0.05
         # （2026-11-30 実機4場面で確認: 丸いボタン・キャラ枠・横長の「編入」ボタン）
-        if not (0.08 <= fill <= 0.6):
+        # 光は点滅するので、暗い瞬間は fill≒0.073 まで下がる（キャラ画面の丸い枠で実測）→ 下限 0.065
+        if not (0.065 <= fill <= 0.6):
             continue
         if best is None or area > best[0]:
             best = (area, x + w // 2, y + h // 2)
     return (best[1], best[2]) if best else None
+
+
+def minimap_target_heading(frame: np.ndarray, region: dict) -> Optional[Tuple[float, float]]:
+    """ミニマップの中の金色のクエストアイコンの向き（0=北, 時計回り）と、中心からの距離（px）を返す。
+    無ければ None。地図ナビが「着いた」と言ったのに目的地に届かないときの、最後のひと歩き用。
+
+    2026-11-30 実機: 目的地が段差の上などにあると、地図の経路は「近くまで」で終わる。
+    ミニマップの縁にある金色のアイコンの方向へ歩くと、話が進んだ。
+    """
+    x, y, w, h = region["left"], region["top"], region["width"], region["height"]
+    mini = frame[y:y + h, x:x + w]
+    hsv = cv2.cvtColor(mini, cv2.COLOR_BGR2HSV)
+    gold = cv2.inRange(hsv, np.array((12, 120, 150), np.uint8), np.array((35, 255, 255), np.uint8))
+    # 円の外側（角）は除く
+    yy, xx = np.ogrid[:h, :w]
+    gold[((xx - w / 2) ** 2 + (yy - h / 2) ** 2) > (min(w, h) / 2) ** 2] = 0
+    num, _l, stats, cents = cv2.connectedComponentsWithStats(gold, connectivity=8)
+    if num <= 1:
+        return None
+    idx = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+    if int(stats[idx, cv2.CC_STAT_AREA]) < 25:
+        return None
+    dx = float(cents[idx][0]) - w / 2
+    dy = float(cents[idx][1]) - h / 2
+    heading = (np.degrees(np.arctan2(dx, -dy)) + 360.0) % 360.0
+    return float(heading), float(np.hypot(dx, dy))
 
 
 def _quest_panel(texts) -> Tuple[Optional[str], Optional[str]]:

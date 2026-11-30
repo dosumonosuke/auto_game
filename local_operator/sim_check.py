@@ -785,6 +785,31 @@ def test_interact(tmp: str) -> None:
     check("F prompt missing template -> None", det2.find_prompt(frame) is None)
 
 
+def test_combat_and_minimap_target() -> None:
+    """戦闘の判定（右上のボタン列のテンプレートを貼った画面 = combat）と、ミニマップの金色アイコンの向き"""
+    from local_operator.screen_state import (COMBAT_TEMPLATE, ScreenStateReader, _TEMPLATE_DIR,
+                                             minimap_target_heading)
+
+    reader = ScreenStateReader({"minimap": BASE_CFG["minimap"]})
+    rng = np.random.default_rng(3)
+    frame = rng.integers(20, 90, (1080, 1920, 3), dtype=np.uint8)
+    check("combat: no buttons -> low score", reader.combat_score(frame) < 0.5,
+          f"score={reader.combat_score(frame):.2f}")
+    tpl = cv2.imread(os.path.join(_TEMPLATE_DIR, COMBAT_TEMPLATE))
+    if tpl is None:
+        check("combat: template exists", False)
+        return
+    frame[20:20 + tpl.shape[0], 1590:1590 + tpl.shape[1]] = tpl
+    check("combat: buttons -> combat score high", reader.combat_score(frame) >= 0.75,
+          f"score={reader.combat_score(frame):.2f}")
+    region = {"left": 47, "top": 57, "width": 186, "height": 186}
+    mm = np.full((1080, 1920, 3), 60, np.uint8)
+    cx, cy = 47 + 93, 57 + 93
+    cv2.circle(mm, (cx + 50, cy), 7, (40, 200, 240), -1)  # 東（右）に金色アイコン（BGR）
+    th = minimap_target_heading(mm, region)
+    check("minimap target: east -> heading 90", th is not None and abs(th[0] - 90) < 5, f"{th}")
+
+
 def main() -> int:
     world = VirtualWorld()
     install_fakes(world)
@@ -809,6 +834,7 @@ def main() -> int:
     test_uipi_reason()
     test_operator_uipi_guard(world, tmp)
     test_interact(tmp)
+    test_combat_and_minimap_target()
 
     failed = [r for r in RESULTS if not r[1]]
     print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} checks passed")

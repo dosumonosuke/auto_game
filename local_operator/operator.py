@@ -23,19 +23,20 @@ import json
 import os
 import time
 from datetime import datetime
-from typing import Optional
+from typing import Dict, List, Optional, Tuple
 
 from .capture import ScreenCapture
 from .input_driver import InputDriver
 from .interact import InteractDetector
 from .minimap import MinimapAnalyzer
 from .navigator import Navigator
+from .ocr import read_text
 from .walker import Walker
 
-OPERATOR_VERSION = "0.5.1"
+OPERATOR_VERSION = "0.5.2"
 
 # 実入力を送る命令種別（送る前に「入力が届く状況か」を確かめる）
-INPUT_COMMAND_TYPES = {"walk", "wall_follow", "turn", "drag_test", "key_test", "unstuck", "interact", "navigate", "dialogue", "tutorial_click"}
+INPUT_COMMAND_TYPES = {"walk", "wall_follow", "turn", "drag_test", "key_test", "unstuck", "interact", "navigate", "dialogue", "tutorial_click", "combat", "autoplay"}
 
 # この版の操作係が実行できる命令種別。ここに無い種別と、min_version が
 # 自分より新しい命令は「処理済みにせず保留」する（旧版の操作係が更新直後の
@@ -51,6 +52,8 @@ KNOWN_COMMAND_TYPES = {
     "navigate",
     "dialogue",
     "tutorial_click",
+    "combat",
+    "autoplay",
     "snapshot",
     "wait",
     "stop",
@@ -179,6 +182,9 @@ class Operator:
         self.walker = Walker(self.capture, self.analyzer, self.driver, config, event_cb=self._event)
         self.detector = InteractDetector(config, event_cb=self._event)
         self.navigator = Navigator(self.capture, self.analyzer, self.driver, self.walker, config, event_cb=self._event)
+        # 戦闘のオート・倍速を一度オンにできたか（押すたびに切り替わるので、オンにできたら二度と押さない）
+        self._brain_state_path = os.path.join(config["out_dir"], "brain_state.json")
+        self._combat_auto_on = bool(self._load_brain_state().get("combat_auto_on", False))
         # v0.5 目: 画面の状況判定（OCR の部品が無くても、例外を出さずに動く）
         try:
             from .screen_state import ScreenStateReader
@@ -414,6 +420,13 @@ class Operator:
                     self._event("error", f"DANGER screen: {s.reasons}. tutorial click skipped")
                 else:
                     pt = find_tutorial_highlight(frame) if frame is not None else None
+                    # 光る枠は点滅するので、見つからなければ少し待って撮り直す（最大1.5秒）
+                    for _ in range(6):
+                        if pt is not None or self._stop_requested():
+                            break
+                        time.sleep(0.25)
+                        frame = self.capture.grab() if self.capture else None
+                        pt = find_tutorial_highlight(frame) if frame is not None else None
                     if pt is None:
                         self._event("skill", "tutorial_click: no highlight found; no input sent")
                     else:
@@ -425,6 +438,19 @@ class Operator:
             elif ctype == "dialogue":
                 result = self._advance_dialogue(int(command.get("max_steps", 80)))
                 self._event("skill", f"dialogue result: {result}")
+            elif ctype == "autoplay":
+                result = self._autoplay(max_sec=float(command.get("max_sec", 300)))
+                self._event("skill", f"autoplay result: {result}")
+                if result["result"] in ("need_help", "danger"):
+                    self.state = "stuck" if result["result"] == "need_help" else "danger"
+            elif ctype == "combat":
+                result = self._run_combat(
+                    click_auto=bool(command.get("click_auto", False)),
+                    click_speed=bool(command.get("click_speed", False)),
+                    timeout_sec=float(command.get("timeout_sec", 300)),
+                    manual=bool(command.get("manual", False)),
+                )
+                self._event("skill", f"combat result: {result}")
             elif ctype == "unstuck":
                 result = self.walker.unstuck()
                 self._event("skill", f"unstuck result: {result}")
@@ -510,6 +536,223 @@ class Operator:
             steps += 1
             time.sleep(0.3)
         return {"result": "max_steps", "steps": steps}
+
+    def _run_combat(self, click_auto: bool = False, click_speed: bool = False, timeout_sec: float = 300.0,
+                    manual: bool = False) -> dict:
+        """v0.5 ステップ③: 戦闘。戦闘画面（右上の 倍速・オート・|| の列）なら、
+        指示があればオート・倍速のボタンを押し、戦闘が終わるまで見守る。
+
+        オート・倍速は「押すたびにオン/オフが切り替わる」ボタンで、一度オンにすると次の戦闘でも残る。
+        そのため、押すかどうかは命令で指定する（既定は押さない）。押す前後の画面は out/samples に残す。
+        """
+        from .screen_state import COMBAT_AUTO_BUTTON, COMBAT_SPEED_BUTTON, COMBAT_THRESHOLD
+
+        if self.capture is None or self.screen_reader is None:
+            return {"result": "unavailable"}
+        frame = self.capture.grab()
+        s = self.screen_reader.classify(frame)
+        if s.state == "danger":
+            self._event("error", f"DANGER screen at combat start: {s.reasons}. no input sent")
+            self.state = "danger"
+            return {"result": "danger"}
+        if self.screen_reader.combat_score(frame) < COMBAT_THRESHOLD:
+            return {"result": "not_combat", "state": s.state}
+        info = self.capture.monitor_info()
+        ox, oy = int(info["left"]), int(info["top"])
+        clicked = []
+        if click_auto or click_speed:
+            self._save_sample(frame, "combat_before")
+            for name, want, (bx, by) in (("speed", click_speed, COMBAT_SPEED_BUTTON),
+                                         ("auto", click_auto, COMBAT_AUTO_BUTTON)):
+                if want:
+                    self.driver.click(ox + bx, oy + by)
+                    clicked.append(name)
+                    time.sleep(0.8)
+            time.sleep(1.0)
+            after = self.capture.grab()
+            self._save_sample(after, "combat_after")
+            self._event("skill", f"combat: clicked {clicked}")
+            # 2026-11-30 実機: 最初の戦闘（チュートリアル）では「この戦闘ではオート機能を使用できません」と出た
+            # → そのときは自分で戦う（manual）
+            joined = "".join(t for t, _ in read_text(after, region=(400, 200, 1520, 420)))
+            if "オート" in joined and ("使用できません" in joined or "使用てきません" in joined):
+                self._event("skill", "combat: auto is not allowed in this battle -> manual (Q)")
+                manual = True
+        # 戦闘が終わるまで見守る（右上のボタン列が3回続けて見えなくなったら終わり）。
+        # manual のときは、戦闘画面が見えている間 Q（通常攻撃）を押し続ける
+        # （2026-11-30 実機: Q を1回押すと、そのキャラの通常攻撃がすぐ出た）
+        start = time.monotonic()
+        gone = 0
+        presses = 0
+        while time.monotonic() - start < timeout_sec:
+            if self._stop_requested():
+                return {"result": "stopped", "clicked": clicked, "presses": presses}
+            time.sleep(1.5 if manual else 1.0)
+            frame = self.capture.grab()
+            if self.screen_reader.combat_score(frame) >= COMBAT_THRESHOLD:
+                gone = 0
+                if not manual and time.monotonic() - start > 90:
+                    # オートのつもりでも90秒終わらない（オートが使えない戦闘・オフになっていた等）→ 自分で戦う
+                    self._event("skill", "combat: still fighting after 90s -> manual (Q)")
+                    manual = True
+                if manual:
+                    self.driver.press("q")
+                    presses += 1
+                continue
+            gone += 1
+            if gone >= 3:
+                return {"result": "ended", "clicked": clicked, "manual": manual, "presses": presses,
+                        "sec": round(time.monotonic() - start, 1)}
+        return {"result": "timeout", "clicked": clicked, "manual": manual, "presses": presses}
+
+    def _autoplay(self, max_sec: float = 300.0) -> dict:
+        """v0.5 ステップ⑤: 無料のルールで「画面を見て → 次の手を決めて → 動く」をくり返す（頭脳の土台）。
+
+        画面ごとの手（上から順に判定）:
+          danger   → 何も押さずに止まる（課金・ガチャ）
+          loading  → 待つ
+          combat   → オートを試す（使えない戦闘なら Q で戦う）→ 終わるまで見守る
+          dialogue → 会話を進める
+          お知らせ（空白をクリックして閉じる）→ 空いた所をクリック
+          チュートリアルの光る枠 → 押す（同じ場所は3回まで）
+          field    → 地図ナビで目的地へ。「着いた」のに進まなければ、ミニマップの金色アイコンへ歩く
+          menu     → しばらく待っても変わらなければ Esc
+        分からない状態が続いたら need_help で止まり、Muse・利用者に知らせる。
+        """
+        from .screen_state import find_tutorial_highlight, minimap_target_heading
+
+        if self.capture is None or self.screen_reader is None:
+            return {"result": "unavailable"}
+        start = time.monotonic()
+        actions: List[str] = []
+        hl_counts: Dict[Tuple[int, int], int] = {}
+        menu_stall = 0
+        field_tries = 0
+        f_presses = 0
+        last_obj = None
+
+        def act(msg: str) -> None:
+            actions.append(msg)
+            self._event("brain", msg)
+
+        info = self.capture.monitor_info()
+        ox, oy, mw, mh = int(info["left"]), int(info["top"]), int(info["width"]), int(info["height"])
+        while time.monotonic() - start < max_sec:
+            if self._stop_requested():
+                return {"result": "stopped", "actions": actions[-15:]}
+            frame = self.capture.grab()
+            s = self.screen_reader.classify(frame)
+            joined = "".join(t for t, _ in s.texts)
+            if s.state == "danger":
+                self._event("error", f"DANGER screen in autoplay: {s.reasons}. stopped without input")
+                return {"result": "danger", "actions": actions[-15:]}
+            if s.state == "loading":
+                time.sleep(1.0)
+                continue
+            if s.state == "combat":
+                menu_stall = 0
+                try_auto = not self._combat_auto_on
+                r = self._run_combat(click_auto=try_auto, click_speed=try_auto, timeout_sec=600)
+                if try_auto and r.get("clicked") and not r.get("manual"):
+                    self._combat_auto_on = True  # 一度オンにすると次の戦闘でも残る → 二度と押さない（押すとオフになる）
+                    self._save_brain_state({"combat_auto_on": True})
+                act(f"combat -> {r}")
+                continue
+            if s.state == "dialogue":
+                menu_stall = 0
+                r = self._advance_dialogue(40)
+                act(f"dialogue -> {r.get('result')} steps={r.get('steps')}")
+                if r.get("result") == "danger":
+                    return {"result": "danger", "actions": actions[-15:]}
+                continue
+            if any(k in joined for k in ("空白をクリック", "クリックして閉じる", "クリックして閉じ")):
+                self.driver.click(ox + mw // 2, oy + int(mh * 0.93))
+                act("closed a notice")
+                time.sleep(1.2)
+                continue
+            pt = find_tutorial_highlight(frame)
+            if pt is not None:
+                key = (pt[0] // 40, pt[1] // 40)
+                if hl_counts.get(key, 0) < 3:
+                    hl_counts[key] = hl_counts.get(key, 0) + 1
+                    self.driver.ui_click(ox + pt[0], oy + pt[1])
+                    act(f"tutorial highlight click at {pt}")
+                    time.sleep(1.5)
+                    continue
+            if s.state == "field":
+                menu_stall = 0
+                obj = s.quest_objective
+                if obj != last_obj:
+                    field_tries = 0
+                    f_presses = 0
+                    last_obj = obj
+                    act(f"quest objective: {obj}")
+                # 目的地のすぐ近くで「F 調べる」が出ていれば押す（2026-11-30 実機: 「カギを使う」で
+                # 「F 制御装置」が出た）。目的地から遠い所の F（自販機など）は押さない
+                th0 = minimap_target_heading(frame, self.screen_reader._minimap_region)
+                fp = self.detector.find_prompt(frame)
+                if fp is not None and (th0 is None or th0[1] < 40) and f_presses < 3:
+                    f_presses += 1
+                    self.driver.press(self._interact_key)
+                    act(f"F prompt near target at ({fp[0]},{fp[1]}) score={fp[2]:.2f} -> pressed F")
+                    time.sleep(1.5)
+                    continue
+                field_tries += 1
+                if field_tries > 6:
+                    return {"result": "need_help", "why": "field: no progress toward the quest target",
+                            "actions": actions[-15:]}
+                r = self.navigator.navigate(max_legs=6, should_stop=self._stop_requested)
+                act(f"navigate -> {r.get('result')} legs={r.get('legs')}")
+                if r.get("result") in ("arrived", "no_path", "stuck"):
+                    # 目的地が段差の上などで地図の経路が届かない → ミニマップの金色アイコンの方へ歩く
+                    fr = self.capture.grab()
+                    th = minimap_target_heading(fr, self.screen_reader._minimap_region)
+                    if th is not None and th[1] > 12:
+                        w = self.walker.walk_to_heading(heading_deg=th[0], duration_sec=min(4.0, 1.0 + th[1] / 25.0),
+                                                        should_stop=self._stop_requested)
+                        act(f"walk to minimap target heading={th[0]:.0f} dist={th[1]:.0f} -> {w.get('result')}")
+                    else:
+                        self._do_interact()
+                        act("near target: tried interact (F)")
+                elif r.get("result") == "map_unreadable":
+                    time.sleep(1.0)
+                continue
+            # menu など: しばらく変わらなければ Esc
+            menu_stall += 1
+            # 2026-11-30 実機: チュートリアル直後のキャラ画面は、すぐの Esc では閉じず、少し後の Esc で閉じた → 間をあけて何回か
+            if menu_stall in (3, 6, 9):
+                self.driver.press("esc")
+                act("menu stalled -> esc")
+            elif menu_stall >= 12:
+                return {"result": "need_help", "why": f"unknown screen ({s.state})", "actions": actions[-15:]}
+            time.sleep(1.5)
+        return {"result": "time_up", "actions": actions[-15:]}
+
+    def _load_brain_state(self) -> dict:
+        try:
+            with open(self._brain_state_path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _save_brain_state(self, updates: dict) -> None:
+        data = self._load_brain_state()
+        data.update(updates)
+        try:
+            with open(self._brain_state_path, "w", encoding="utf-8") as fh:
+                json.dump(data, fh, ensure_ascii=False, indent=2)
+        except OSError:
+            pass
+
+    def _save_sample(self, frame, tag: str) -> None:
+        """判定の調整用に、画面を out/samples に保存する（PCの中だけ。UID が写るので外に出さない）"""
+        try:
+            d = os.path.join(self.config["out_dir"], "samples")
+            os.makedirs(d, exist_ok=True)
+            ScreenCapture.save_png(frame, os.path.join(d, f"{tag}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png"))
+        except Exception:  # noqa: BLE001
+            pass
 
     def _do_interact(self) -> None:
         """F プロンプトが見えていれば F キーを押す。見えなければ何もしない。"""
