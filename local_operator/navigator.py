@@ -31,6 +31,8 @@ EventCallback = Callable[[str, str], None]
 # 地図として読む範囲（右のクエスト説明・左下の階層ボタン・下のズームバーを除く）
 MAP_ROI = (100, 110, 1410, 940)  # x0, y0, x1, y1
 GRID = 4  # 経路探索は 4px 単位の格子で行う
+# 地図の左下の階ボタン（2026-11-30 実機「ヘルタ 収容部分」、1920x1080）。階の数は場所によって変わる
+MAP_FLOOR_BUTTONS = {"2F": (64, 792), "1F": (64, 878), "B1F": (64, 964)}
 
 
 def _largest_blob(mask: np.ndarray, min_area: int = 20) -> Optional[Tuple[float, float, int]]:
@@ -58,8 +60,34 @@ MAP_ARROW_LOW = (88, 215, 180)
 MAP_ARROW_HIGH = (99, 255, 255)
 
 
-def parse_map(frame_bgr: np.ndarray, arrow_hsv_low=MAP_ARROW_LOW, arrow_hsv_high=MAP_ARROW_HIGH) -> Optional[MapReading]:
-    """地図画面から自分・目的地・通れる道を読む。地図画面でなければ None。"""
+def find_elevator_icon(frame_bgr: np.ndarray, avoid: Optional[Tuple[float, float]] = None) -> Optional[Tuple[float, float]]:
+    """地図のエレベーターのアイコン（くすんだ金色の「E→」）の中心（画面座標）。無ければ None。
+
+    2026-11-30 実機: クエスト「最上層へ行ってエレベーターに乗り…」で、目的地は別の階にあり、
+    今の階の地図の道ではたどり着けなかった。階の移動には地図の真ん中のエレベーターを使う。
+    エレベーターのアイコンは 色相≒18・彩度≒85（クエストの金色は彩度 120 以上）で見分ける。
+    """
+    x0, y0, x1, y1 = MAP_ROI
+    hsv = cv2.cvtColor(frame_bgr[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
+    mask = cv2.inRange(hsv, np.array((14, 60, 140), np.uint8), np.array((24, 115, 240), np.uint8))
+    num, _l, stats, cents = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    best = None
+    for i in range(1, num):
+        area = int(stats[i, cv2.CC_STAT_AREA])
+        cx, cy = float(cents[i][0]) + x0, float(cents[i][1]) + y0
+        if area < 60 or (cx < 340 and cy < 200):  # 左上の宝箱カウンターは除く
+            continue
+        if avoid is not None and math.hypot(cx - avoid[0], cy - avoid[1]) < 40:
+            continue
+        if best is None or area > best[0]:
+            best = (area, cx, cy)
+    return (best[1], best[2]) if best else None
+
+
+def parse_map(frame_bgr: np.ndarray, arrow_hsv_low=MAP_ARROW_LOW, arrow_hsv_high=MAP_ARROW_HIGH,
+              target_kind: str = "quest") -> Optional[MapReading]:
+    """地図画面から自分・目的地・通れる道を読む。地図画面でなければ None。
+    target_kind="elevator" のときは、クエストの目的地の代わりにエレベーターのアイコンを目的地にする。"""
     try:
         x0, y0, x1, y1 = MAP_ROI
         roi = frame_bgr[y0:y1, x0:x1]
@@ -77,6 +105,8 @@ def parse_map(frame_bgr: np.ndarray, arrow_hsv_low=MAP_ARROW_LOW, arrow_hsv_high
         gold = cv2.inRange(hsv, np.array((12, 120, 150), np.uint8), np.array((35, 255, 255), np.uint8))
         tb = _largest_blob(gold, 40)
         target = (tb[0] + x0, tb[1] + y0) if tb else None
+        if target_kind == "elevator":
+            target = find_elevator_icon(frame_bgr, avoid=target)
         walk = gray < 70
         walk = cv2.morphologyEx(walk.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)) > 0
         return MapReading(player, target, walk, None)
@@ -192,7 +222,7 @@ class Navigator:
         frame = self._walker._minimap_frame()
         return frame is not None and self._analyzer.estimate_heading(frame) is not None
 
-    def open_map(self) -> Optional[MapReading]:
+    def open_map(self, target_kind: str = "quest") -> Optional[MapReading]:
         # V は「開く／閉じる」の切りかえなので、押したあとは読めるまで何度か見直す（押し直しは最後の手段）
         for _ in range(2):
             if not self._in_field():
@@ -204,7 +234,7 @@ class Navigator:
             while time.monotonic() < deadline:
                 frame = self._capture.grab()
                 self.last_frame = frame
-                reading = parse_map(frame)
+                reading = parse_map(frame, target_kind=target_kind)
                 if reading is not None:
                     return reading
                 time.sleep(0.4)
@@ -219,8 +249,9 @@ class Navigator:
         return self._in_field()
 
     # --- 本体 --------------------------------------------------------------
-    def navigate(self, max_legs: int = 12, should_stop: Optional[ShouldStop] = None) -> dict:
-        self._log("skill", f"navigate start max_legs={max_legs}")
+    def navigate(self, max_legs: int = 12, should_stop: Optional[ShouldStop] = None,
+                 target_kind: str = "quest") -> dict:
+        self._log("skill", f"navigate start max_legs={max_legs} target={target_kind}")
         blocked: List[Tuple[float, float]] = []
         last_pos = None
         prev_gray = None
@@ -234,7 +265,7 @@ class Navigator:
             if should_stop and should_stop():
                 result = "stopped"
                 break
-            reading = self.open_map()
+            reading = self.open_map(target_kind)
             if reading is None:
                 result = "map_unreadable"
                 break
@@ -284,7 +315,7 @@ class Navigator:
                 # 2026-11-30 実機: 地図が開ききる途中の画像だと道が読めないことがあった → 少し待って読み直す
                 time.sleep(0.8)
                 frame = self._capture.grab()
-                again = parse_map(frame)
+                again = parse_map(frame, target_kind=target_kind)
                 if again is not None:
                     self.last_frame = frame
                     reading = again
