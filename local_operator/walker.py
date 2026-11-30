@@ -43,6 +43,9 @@ class Walker:
         # turn: 1回ドラッグするたびに前進する秒数（0 = 歩かない）。キャラの向きはカメラ回転だけでは変わらないため
         self._turn_align_walk_sec = float(wcfg.get("turn_align_walk_sec", 0.0))
         self._max_drag_px = int(wcfg.get("max_drag_px", 480))
+        # 移動判定: 約0.6秒前のミニマップから何px ずれたら「進んでいる」とみなすか（2026-11-30 改訂）
+        self._move_threshold_px = float(wcfg.get("move_threshold_px", 2.0))
+        self._sprint_key = str(wcfg.get("sprint_key", "") or "")
         self._deadband_deg = float(wcfg.get("deadband_deg", 12))
         self._stuck_seconds = float(wcfg.get("stuck_seconds", 2.5))
         self._control_hz = float(wcfg.get("control_hz", 10))
@@ -123,6 +126,8 @@ class Walker:
         self._focus_game_area()
         self._driver.begin_drag()  # 歩行中もボタン保持でステアリング（攻撃連打の防止）
         self._driver.key_down(self._key_forward)
+        if self._sprint_key:
+            self._driver.key_down(self._sprint_key)  # ダッシュ（config walker.sprint_key。空なら使わない）
         try:
             while True:
                 now = time.monotonic()
@@ -144,7 +149,7 @@ class Walker:
                             px = max(-480, min(480, px))  # 1回のドラッグ量に上限（暴走防止）
                             self._driver.drag_horizontal(px)
                     shift = self._analyzer.update_movement(frame)
-                    if shift > 0.5:  # 画面が動いている = 進んでいる
+                    if shift > self._move_threshold_px:  # 約0.6秒前より地図がずれている = 進んでいる
                         last_moving_at = now
                     elif now - last_moving_at >= self._stuck_seconds:
                         if recoveries_used < self._recover_attempts:
@@ -163,6 +168,8 @@ class Walker:
                         break
                 time.sleep(interval)
         finally:
+            if self._sprint_key:
+                self._driver.key_up(self._sprint_key)
             self._driver.key_up(self._key_forward)
             self._driver.end_drag()
 
@@ -371,7 +378,7 @@ class Walker:
                 frame = self._minimap_frame()
                 if frame is not None:
                     shift = self._analyzer.update_movement(frame)
-                    if shift > 0.5:
+                    if shift > self._move_threshold_px:
                         last_moving_at = now
                     elif now - last_moving_at >= 1.0:
                         # 進めていない: 壁から少し離れて仕切り直す

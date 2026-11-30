@@ -640,6 +640,31 @@ def test_operator_quit_and_reload(world: VirtualWorld, tmp: str) -> None:
           f"alive={th2.is_alive()} restart={op2.restart_requested}")
 
 
+def test_navigator_map() -> None:
+    """地図画像の読み取りと、壁を回り込む経路（まっすぐ突っ込まない）。"""
+    from local_operator.navigator import parse_map, plan_path
+
+    img = np.full((1080, 1920, 3), (215, 215, 215), np.uint8)  # 明るい灰色の地図
+    # L 字の通路: 自分(400,800) → 上へ (400,300) → 右へ (1000,300) → 下へ目的地 (1000,800)。
+    # 自分と目的地の間（真ん中）は壁なので、まっすぐは行けない
+    cv2.rectangle(img, (370, 280), (430, 830), (20, 20, 20), -1)
+    cv2.rectangle(img, (370, 280), (1030, 330), (20, 20, 20), -1)
+    cv2.rectangle(img, (970, 280), (1030, 830), (20, 20, 20), -1)
+    arrow = np.uint8([[[95, 236, 237]]])
+    cv2.circle(img, (400, 800), 9, tuple(int(v) for v in cv2.cvtColor(arrow, cv2.COLOR_HSV2BGR)[0, 0]), -1)
+    gold = np.uint8([[[22, 220, 240]]])
+    cv2.circle(img, (1000, 800), 12, tuple(int(v) for v in cv2.cvtColor(gold, cv2.COLOR_HSV2BGR)[0, 0]), -1)
+    r = parse_map(img)
+    ok_read = r is not None and abs(r.player[0] - 400) < 4 and abs(r.player[1] - 800) < 4 \
+        and r.target is not None and abs(r.target[0] - 1000) < 5
+    path = plan_path(r) if r else None
+    ys = [p[1] for p in path] if path else []
+    ok_path = bool(path) and min(ys) < 340  # 一度上（y≈300）の通路を通って回り込む
+    check("navigator reads map (player/target)", ok_read, f"player={r and r.player} target={r and r.target}")
+    check("navigator path goes around the wall", ok_path, f"path={[(round(x), round(y)) for x, y in path] if path else None}")
+    check("not a map screen -> None", parse_map(np.zeros((1080, 1920, 3), np.uint8)) is None)
+
+
 def test_uipi_reason() -> None:
     """UIPI（権限分離）の判定: 通常権限の操作係 → 管理者のゲーム だけが「届かない」。"""
     from local_operator.input_driver import uipi_block_reason
@@ -754,6 +779,7 @@ def main() -> int:
     test_operator_defer(world, tmp)
     test_turn_align_walk(world)
     test_operator_quit_and_reload(world, tmp)
+    test_navigator_map()
     test_uipi_reason()
     test_operator_uipi_guard(world, tmp)
     test_interact(tmp)

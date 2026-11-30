@@ -29,12 +29,13 @@ from .capture import ScreenCapture
 from .input_driver import InputDriver
 from .interact import InteractDetector
 from .minimap import MinimapAnalyzer
+from .navigator import Navigator
 from .walker import Walker
 
-OPERATOR_VERSION = "0.3.9"
+OPERATOR_VERSION = "0.4.0"
 
 # 実入力を送る命令種別（送る前に「入力が届く状況か」を確かめる）
-INPUT_COMMAND_TYPES = {"walk", "wall_follow", "turn", "drag_test", "key_test", "unstuck", "interact"}
+INPUT_COMMAND_TYPES = {"walk", "wall_follow", "turn", "drag_test", "key_test", "unstuck", "interact", "navigate"}
 
 # この版の操作係が実行できる命令種別。ここに無い種別と、min_version が
 # 自分より新しい命令は「処理済みにせず保留」する（旧版の操作係が更新直後の
@@ -47,6 +48,7 @@ KNOWN_COMMAND_TYPES = {
     "key_test",
     "unstuck",
     "interact",
+    "navigate",
     "snapshot",
     "wait",
     "stop",
@@ -171,6 +173,7 @@ class Operator:
         self.analyzer = MinimapAnalyzer(config)
         self.walker = Walker(self.capture, self.analyzer, self.driver, config, event_cb=self._event)
         self.detector = InteractDetector(config, event_cb=self._event)
+        self.navigator = Navigator(self.capture, self.analyzer, self.driver, self.walker, config, event_cb=self._event)
         self._interact_key = config.get("keys", {}).get("interact", "f")
 
     # --- 基盤 -------------------------------------------------------------
@@ -348,6 +351,15 @@ class Operator:
                     count=int(command.get("count", 5)),
                 )
                 self._event("skill", f"key_test result: {result}")
+            elif ctype == "navigate":
+                # クエスト自動ナビ: 地図（V）で位置と道を読み、曲がり角ごとに歩いて目的地へ向かう
+                result = self.navigator.navigate(
+                    max_legs=int(command.get("max_legs", 12)),
+                    should_stop=self._stop_requested,
+                )
+                self._event("skill", f"navigate result: {result}")
+                if result["result"] in ("stuck", "map_unreadable", "cannot_close_map", "no_path"):
+                    self.state = "stuck"
             elif ctype == "unstuck":
                 result = self.walker.unstuck()
                 self._event("skill", f"unstuck result: {result}")

@@ -138,15 +138,40 @@ class MinimapAnalyzer:
         return None
 
     # --- 移動検知 ---------------------------------------------------------
-    def update_movement(self, minimap_bgr: np.ndarray) -> float:
-        """前フレームとの画面ずれ量（ピクセル相当）を返す。呼び出しごとに内部状態を更新する。"""
+    def update_movement(self, minimap_bgr: np.ndarray, now: Optional[float] = None) -> float:
+        """約 movement_window 秒前のミニマップと比べた地図のずれ量（px）を返す。
+
+        2026-11-30 実機: 連続2フレーム（0.1秒差）の比較では、1フレームのずれが小さすぎて
+        雑音（四隅に映るゲーム画面・中央の矢印と視野の扇・点滅するアイコン）と区別できず、
+        壁に向かって歩き続けても「進んでいる」と判定していた。
+        → 円の内側のドーナツ部分（中央の矢印と、円の外の四隅を除く）だけを使い、
+          約0.6秒前の画像と比べる。
+        """
+        import time as _time
+
+        now = _time.monotonic() if now is None else now
         gray = cv2.cvtColor(minimap_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
-        if self._prev_gray is None or self._prev_gray.shape != gray.shape:
-            self._prev_gray = gray
-            self._last_shift = 0.0
-            return 0.0
-        shift, _response = cv2.phaseCorrelate(self._prev_gray, gray)
-        self._prev_gray = gray
+        h, w = gray.shape
+        if getattr(self, "_ring_mask", None) is None or self._ring_mask.shape != gray.shape:
+            m = np.zeros((h, w), np.float32)
+            r = min(h, w) / 2.0
+            cv2.circle(m, (w // 2, h // 2), int(r * 0.92), 1.0, -1)
+            cv2.circle(m, (w // 2, h // 2), int(r * 0.30), 0.0, -1)
+            self._ring_mask = m
+            self._hann = cv2.createHanningWindow((w, h), cv2.CV_32F)
+            self._history = []
+        mean = float(gray[self._ring_mask > 0].mean()) if (self._ring_mask > 0).any() else 0.0
+        masked = gray * self._ring_mask + mean * (1.0 - self._ring_mask)
+        self._history.append((now, masked))
+        window = float(getattr(self, "movement_window", 0.6))
+        self._history = [(t, g) for (t, g) in self._history if now - t <= window * 3]
+        ref = None
+        for t, g in self._history:
+            if now - t >= window:
+                ref = g
+        if ref is None:
+            return self._last_shift if self._history and len(self._history) > 1 else 0.0
+        shift, _response = cv2.phaseCorrelate(ref, masked, self._hann)
         self._last_shift = float(np.hypot(shift[0], shift[1]))
         return self._last_shift
 
