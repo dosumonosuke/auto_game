@@ -31,7 +31,7 @@ from .interact import InteractDetector
 from .minimap import MinimapAnalyzer
 from .walker import Walker
 
-OPERATOR_VERSION = "0.3.7"
+OPERATOR_VERSION = "0.3.8"
 
 # 実入力を送る命令種別（送る前に「入力が届く状況か」を確かめる）
 INPUT_COMMAND_TYPES = {"walk", "wall_follow", "turn", "drag_test", "key_test", "unstuck", "interact"}
@@ -68,7 +68,11 @@ DEFAULT_CONFIG = {
         "arrow_hsv_low": [90, 90, 190],
         "arrow_hsv_high": [104, 255, 255],
     },
-    "walker": {"control_hz": 10, "deadband_deg": 12, "px_per_degree": 6, "steering_sign": -1, "stuck_seconds": 2.5},
+    # 2026-11-30 実機実測: 480px で +33〜35° → 約14px/度、右ドラッグで方位が増える（+1）
+    "walker": {"control_hz": 10, "deadband_deg": 12, "px_per_degree": 14, "steering_sign": 1, "stuck_seconds": 2.5,
+               "turn_align_walk_sec": 0.35},
+    "input": {"drag_button": False},
+    "game_exe": "StarRail.exe",
     "keys": {"forward": "w", "left": "a", "right": "d", "back": "s", "interact": "f"},
     "interact": {"template_path": "local_operator/templates/f_prompt.png", "threshold": 0.85, "search_region": None},
     "commands_file": "local_operator/commands.json",
@@ -157,7 +161,11 @@ class Operator:
         except Exception as exc:  # noqa: BLE001 - 起動継続のための意図的な広い捕捉
             self._event("system", f"capture unavailable: {exc}")
 
-        self.driver = InputDriver(dry_run=self.dry_run, event_cb=self._event)
+        self.driver = InputDriver(
+            dry_run=self.dry_run,
+            event_cb=self._event,
+            drag_button=bool((config.get("input") or {}).get("drag_button", True)),
+        )
         self.analyzer = MinimapAnalyzer(config)
         self.walker = Walker(self.capture, self.analyzer, self.driver, config, event_cb=self._event)
         self.detector = InteractDetector(config, event_cb=self._event)
@@ -317,7 +325,20 @@ class Operator:
                 )
                 self._event("skill", f"turn result: {result}")
             elif ctype == "drag_test":
-                result = self.walker.drag_test(pixels=int(command["pixels"]))
+                # button: この1回だけ左ボタンあり/なしを切替える（校正用）
+                # walk_sec: ドラッグのあと前進して、キャラの向きをカメラに合わせてから方位を読む
+                #   （2026-11-30 実機: ミニマップの矢印は「キャラの向き」で、止まったままカメラを
+                #    回しても変わらない。前進して初めてキャラがカメラの向きを向く）
+                saved_button = self.driver.drag_button
+                if "button" in command:
+                    self.driver.drag_button = bool(command["button"])
+                try:
+                    result = self.walker.drag_test(
+                        pixels=int(command["pixels"]),
+                        walk_sec=float(command.get("walk_sec", 0)),
+                    )
+                finally:
+                    self.driver.drag_button = saved_button
                 self._event("skill", f"drag_test result: {result}")
             elif ctype == "key_test":
                 result = self.walker.key_test(
@@ -422,7 +443,45 @@ class Operator:
             self._write_status()
 
 
+def _disable_console_quick_edit() -> None:
+    """コンソールの「簡易編集モード」を切る。
+
+    2026-11-30 実機: 黒い窓の中をクリックすると「選択」モードになり、print が止まって
+    操作係全体が固まった（命令の途中で止まり続ける）。簡易編集を切っておけば起きない。
+    """
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.GetStdHandle(-10)  # STD_INPUT_HANDLE
+        mode = ctypes.c_uint32()
+        if not kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+            return
+        new_mode = (mode.value & ~0x0040) | 0x0080  # QUICK_EDIT を外し、EXTENDED_FLAGS を立てる
+        kernel32.SetConsoleMode(handle, new_mode)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _minimize_own_console() -> None:
+    """自分の黒い窓を最小化する（ゲームの左上＝ミニマップにかぶって方位が読めなくなるため。2026-11-30 実機）。"""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+
+        hwnd = ctypes.windll.kernel32.GetConsoleWindow()
+        if hwnd:
+            ctypes.windll.user32.ShowWindow(hwnd, 6)  # SW_MINIMIZE
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def main() -> None:
+    _disable_console_quick_edit()
+    _minimize_own_console()
     parser = argparse.ArgumentParser(description="ローカル操作係（local_operator）")
     parser.add_argument("--config", default="local_operator/config.json", help="設定ファイルのパス")
     args = parser.parse_args()

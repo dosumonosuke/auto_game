@@ -48,15 +48,21 @@
   "status_file": "local_operator/out/status.json",
   "stop_file": "local_operator/STOP",
   "walker": {
-    "_comment": "steering_sign=-1 は 2026-11-29 実機実測（右ドラッグで方位が減少）。px_per_degree は引き続き要校正",
+    "_comment": "2026-11-30 jikki: 480px -> +33..35 deg (ok ~14 px/deg), right drag = heading up (steering_sign=+1). minimap arrow = character facing, so turn walks a little (turn_align_walk_sec) after each drag.",
     "control_hz": 10,
     "deadband_deg": 12,
-    "px_per_degree": 6,
-    "steering_sign": -1,
+    "px_per_degree": 14,
+    "steering_sign": 1,
     "stuck_seconds": 2.5,
     "recover_attempts": 2,
     "recover_back_sec": 0.4,
-    "recover_strafe_sec": 0.3
+    "recover_strafe_sec": 0.3,
+    "turn_align_walk_sec": 0.35
   },
-  "_monitor_comment": "Multi-monitor: monitor_index picks which physical monitor the operator watches (1 = first monitor). Use local_operator.monitor_check or the GUI monitor button to find which monitor shows the game. 0 is the combined virtual screen; do not use it."
+  "_monitor_comment": "Multi-monitor: monitor_index picks which physical monitor the operator watches (1 = first monitor). Use local_operator.monitor_check or the GUI monitor button to find which monitor shows the game. 0 is the combined virtual screen; do not use it.",
+  "input": {
+    "drag_button": false,
+    "_comment": "false: rotate camera by plain mouse move (left button held makes the character draw its weapon)"
+  },
+  "game_exe": "StarRail.exe"
 }

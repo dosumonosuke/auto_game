@@ -28,8 +28,8 @@ echo [3/4] Copying files over %DEST% ...
 xcopy "%WORK%\auto_game-main\*" "%DEST%\" /E /Y /Q >nul
 if errorlevel 1 goto fail
 
-echo [4/4] Fixing config (steering_sign = -1, measured value)...
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$p='%DEST%\local_operator\config.json'; $c=Get-Content $p -Raw -Encoding UTF8 | ConvertFrom-Json; $c.walker.steering_sign=-1; $c | ConvertTo-Json -Depth 10 | Set-Content $p -Encoding UTF8"
+echo [4/4] Fixing config (measured 2026-11-30: steering_sign=1, px_per_degree=14, no-button camera)...
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$p='%DEST%\local_operator\config.json'; $c=Get-Content $p -Raw -Encoding UTF8 | ConvertFrom-Json; $c.walker.steering_sign=1; $c.walker.px_per_degree=14; $c.walker | Add-Member -Force turn_align_walk_sec 0.35; if(-not $c.input){ $c | Add-Member -Force input ([pscustomobject]@{}) }; $c.input | Add-Member -Force drag_button $false; $c | Add-Member -Force game_exe 'StarRail.exe'; $c | ConvertTo-Json -Depth 10 | Set-Content $p -Encoding UTF8"
 
 echo.
 echo Version after update:

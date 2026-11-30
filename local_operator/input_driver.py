@@ -83,9 +83,10 @@ def foreground_window_info() -> Optional[dict]:
             return None
         pid = wintypes.DWORD()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        length = user32.GetWindowTextLengthW(hwnd)
-        title_buf = ctypes.create_unicode_buffer(length + 1)
-        user32.GetWindowTextW(hwnd, title_buf, length + 1)
+        # InternalGetWindowText は相手のウィンドウにメッセージを送らないので、
+        # 相手が固まっていてもこちらが待たされない（GetWindowText は待たされることがある）
+        title_buf = ctypes.create_unicode_buffer(512)
+        user32.InternalGetWindowText(hwnd, title_buf, 512)
         info = {"hwnd": int(hwnd), "pid": int(pid.value), "title": title_buf.value, "exe": None,
                 "elevated": None, "access_denied": False}
         kernel32.OpenProcess.restype = wintypes.HANDLE
@@ -130,12 +131,18 @@ def uipi_block_reason(operator_elevated: Optional[bool], fg: Optional[dict]) -> 
 
 
 class InputDriver:
-    def __init__(self, dry_run: bool = True, event_cb: Optional[EventCallback] = None) -> None:
+    def __init__(self, dry_run: bool = True, event_cb: Optional[EventCallback] = None,
+                 drag_button: bool = True) -> None:
         self.dry_run = dry_run
         self._event_cb = event_cb
         self._pdi = None
         self._user32 = None
         self._drag_held = False
+        # カメラ回転のとき左ボタンを押したままにするか。
+        # 2026-11-30 実機: 左ボタンを押したままのドラッグでもカメラは回るが、キャラが武器を構える（攻撃扱い）。
+        # PC 版はボタンなしのマウス移動でもカメラが回る想定なので、config の input.drag_button=false で切替える。
+        self.drag_button = bool(drag_button)
+        self._button_down = False
         self._dry_drag_count = 0  # dry-run のドラッグ連投を集約して記録するための集計
         self._dry_drag_total = 0
         if not dry_run:
@@ -170,6 +177,71 @@ class InputDriver:
         if self.dry_run or self._user32 is None or not hasattr(self._user32, "GetForegroundWindow"):
             return None
         return foreground_window_info()
+
+    def activate_window_of(self, exe_name: str) -> bool:
+        """exe_name（例 StarRail.exe）の窓を一番前に出す。成功したら True。
+
+        2026-11-30 実機: 操作係の黒い窓がゲームの上にかぶり、中央クリックではゲームが前に出なかった。
+        キー入力は使わず、前面スレッドに入力処理を一時的につなげて（AttachThreadInput）
+        SetForegroundWindow する方法で前に出す。
+        """
+        if self.dry_run or self._user32 is None or not hasattr(self._user32, "GetForegroundWindow"):
+            return False
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            user32 = ctypes.windll.user32
+            kernel32 = ctypes.windll.kernel32
+            kernel32.OpenProcess.restype = wintypes.HANDLE
+            found = []
+
+            @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+            def _enum(hwnd, _lparam):
+                if not user32.IsWindowVisible(hwnd):
+                    return True
+                pid = wintypes.DWORD()
+                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                h = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+                if h:
+                    try:
+                        size = wintypes.DWORD(1024)
+                        buf = ctypes.create_unicode_buffer(1024)
+                        if kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+                            if os.path.basename(buf.value).lower() == exe_name.lower():
+                                found.append(hwnd)
+                                return False
+                    finally:
+                        kernel32.CloseHandle(h)
+                return True
+
+            user32.EnumWindows(_enum, 0)
+            if not found:
+                self._log("input", f"activate: window of {exe_name} not found")
+                return False
+            target = found[0]
+            user32.GetForegroundWindow.restype = wintypes.HWND
+            fg = user32.GetForegroundWindow()
+            if fg == target:
+                return True
+            if user32.IsIconic(target):
+                user32.ShowWindow(target, 9)  # SW_RESTORE
+            me = kernel32.GetCurrentThreadId()
+            other = user32.GetWindowThreadProcessId(fg, None) if fg else 0
+            attached = bool(other and other != me and user32.AttachThreadInput(me, other, True))
+            try:
+                user32.BringWindowToTop(target)
+                user32.SetForegroundWindow(target)
+            finally:
+                if attached:
+                    user32.AttachThreadInput(me, other, False)
+            time.sleep(0.3)
+            ok = user32.GetForegroundWindow() == target
+            self._log("input", f"activate {exe_name}: {'ok' if ok else 'failed'}")
+            return ok
+        except Exception as exc:  # noqa: BLE001
+            self._log("input", f"activate {exe_name} error: {exc}")
+            return False
 
     def blocked_reason(self) -> Optional[str]:
         """いま入力を送ると UIPI で捨てられる状況なら、その理由。届く（または判定不能）なら None。"""
@@ -244,10 +316,12 @@ class InputDriver:
             self._dry_drag_count = 0
             self._dry_drag_total = 0
             return
-        if self._user32 is not None:
-            self._mouse_event(_MOUSEEVENTF_LEFTDOWN)
-        else:
-            self._pdi.mouseDown(button="left")
+        if self.drag_button:
+            if self._user32 is not None:
+                self._mouse_event(_MOUSEEVENTF_LEFTDOWN)
+            else:
+                self._pdi.mouseDown(button="left")
+            self._button_down = True
         self._drag_held = True
 
     def end_drag(self) -> None:
@@ -265,6 +339,9 @@ class InputDriver:
                 self._dry_drag_total = 0
             self._log("input", "end_drag (dry-run)")
             return
+        if not self._button_down:
+            return
+        self._button_down = False
         if self._user32 is not None:
             self._mouse_event(_MOUSEEVENTF_LEFTUP)
         else:

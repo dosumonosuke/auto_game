@@ -577,6 +577,27 @@ def test_operator_defer(world: VirtualWorld, tmp: str) -> None:
         f.write("")
 
 
+def test_turn_align_walk(world: VirtualWorld) -> None:
+    """turn_align_walk_sec>0（実機設定）でも turn が収束し、W を離して終わること。"""
+    from local_operator.capture import ScreenCapture
+    from local_operator.input_driver import InputDriver
+    from local_operator.minimap import MinimapAnalyzer
+    from local_operator.walker import Walker
+
+    cfg = json.loads(json.dumps(BASE_CFG))
+    cfg["walker"]["turn_align_walk_sec"] = 0.05
+    world.heading = 10.0
+    world.input_log.clear()
+    walker = Walker(ScreenCapture(monitor_index=1), MinimapAnalyzer(cfg), InputDriver(dry_run=False), cfg)
+    res = walker.turn_to_heading(120.0, timeout_sec=8.0)
+    downs = sum(1 for c in world.input_log if c == ("keyDown", "w"))
+    check(
+        "turn with align-walk converges and releases W",
+        res["result"] == "done" and ang_err(world.heading, 120.0) <= 12.0 and "w" not in world.keys_held and downs >= 1,
+        f"result={res['result']} heading={world.heading:.1f} w_presses={downs}",
+    )
+
+
 def test_uipi_reason() -> None:
     """UIPI（権限分離）の判定: 通常権限の操作係 → 管理者のゲーム だけが「届かない」。"""
     from local_operator.input_driver import uipi_block_reason
@@ -689,6 +710,7 @@ def main() -> int:
     test_config_robustness(tmp)
     test_operator_e2e(world, tmp)
     test_operator_defer(world, tmp)
+    test_turn_align_walk(world)
     test_uipi_reason()
     test_operator_uipi_guard(world, tmp)
     test_interact(tmp)

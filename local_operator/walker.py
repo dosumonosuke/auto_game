@@ -40,6 +40,9 @@ class Walker:
         self._px_per_degree = float(wcfg.get("px_per_degree", 6))
         self._steering_sign = int(wcfg.get("steering_sign", 1))  # ドラッグ方向と回転方向の対応
         # ----------------------------------------------------
+        # turn: 1回ドラッグするたびに前進する秒数（0 = 歩かない）。キャラの向きはカメラ回転だけでは変わらないため
+        self._turn_align_walk_sec = float(wcfg.get("turn_align_walk_sec", 0.0))
+        self._max_drag_px = int(wcfg.get("max_drag_px", 480))
         self._deadband_deg = float(wcfg.get("deadband_deg", 12))
         self._stuck_seconds = float(wcfg.get("stuck_seconds", 2.5))
         self._control_hz = float(wcfg.get("control_hz", 10))
@@ -48,6 +51,7 @@ class Walker:
         self._recover_back_sec = float(wcfg.get("recover_back_sec", 0.4))
         self._recover_strafe_sec = float(wcfg.get("recover_strafe_sec", 0.3))
         self._minimap_region = config.get("minimap", {}).get("region")
+        self._game_exe = str(config.get("game_exe", "StarRail.exe"))
         keys = config.get("keys", {})
         self._key_forward = keys.get("forward", "w")
         self._key_back = keys.get("back", "s")
@@ -75,6 +79,10 @@ class Walker:
         """
         if self._capture is None:
             return
+        # まずゲームの窓を一番前に出す（操作係の黒い窓がかぶっていても大丈夫なように）
+        activate = getattr(self._driver, "activate_window_of", None)
+        if activate is not None:
+            activate(self._game_exe)
         try:
             info = self._capture.monitor_info()
         except Exception:  # noqa: BLE001 - フォーカス補助の失敗でスキル全体は止めない
@@ -231,11 +239,22 @@ class Walker:
                     result = "done"
                     break
                 px = int(err * self._px_per_degree * self._steering_sign)
-                px = max(-480, min(480, px))  # 1回のドラッグ量に上限（暴走防止）
+                px = max(-self._max_drag_px, min(self._max_drag_px, px))  # 1回のドラッグ量に上限（暴走防止）
                 trace.append(f"{elapsed:.1f}s h={last_heading:.1f} err={err:+.1f} px={px:+d}")
                 self._driver.drag_horizontal(px)
-                time.sleep(interval)
+                if self._turn_align_walk_sec > 0:
+                    # 2026-11-30 実機: ミニマップの矢印は「キャラの向き」で、止まったままカメラを
+                    # 回しても変わらない。ほんの少し前進してキャラをカメラの向きに合わせてから読む
+                    time.sleep(0.15)
+                    self._driver.key_down(self._key_forward)
+                    time.sleep(self._turn_align_walk_sec)
+                    self._driver.key_up(self._key_forward)
+                    time.sleep(0.25)
+                else:
+                    time.sleep(interval)
         finally:
+            if self._turn_align_walk_sec > 0:
+                self._driver.key_up(self._key_forward)
             self._driver.end_drag()
         self._log("skill", "turn trace: " + (" | ".join(trace) if trace else "(no readings)"))
         self._log("skill", f"turn_to_heading end result={result}")
@@ -258,7 +277,7 @@ class Walker:
         vals.sort()
         return vals[len(vals) // 2]
 
-    def drag_test(self, pixels: int, settle_sec: float = 0.6) -> dict:
+    def drag_test(self, pixels: int, settle_sec: float = 0.6, walk_sec: float = 0.0) -> dict:
         """校正用: ドラッグを1回だけ行い、回転量（符号と px/deg）を実測する。
 
         ループで追いかけず「1回のドラッグ → 前後の方位の差」だけを見るので、
@@ -275,6 +294,12 @@ class Walker:
             return {"result": "heading_unknown", "pixels": int(pixels), "before": None, "after": None, "delta": None}
         self._driver.drag_horizontal(int(pixels))
         time.sleep(settle_sec)
+        if walk_sec > 0:
+            # ミニマップの矢印はキャラの向き。少し前進してキャラをカメラの向きに向かせてから読む
+            self._driver.key_down(self._key_forward)
+            time.sleep(walk_sec)
+            self._driver.key_up(self._key_forward)
+            time.sleep(0.3)
         after = self._sample_heading()
         if after is None:
             self._log("skill", "drag_test end result=heading_unknown (after)")
