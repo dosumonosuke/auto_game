@@ -615,13 +615,14 @@ class Operator:
                     manual = True
                 if manual:
                     # 必殺技（1〜4）: エネルギーが満タンのキャラだけ出る。満タンでなければ何も起きない。
-                    # 出たときは狙いを選ぶ画面になるので、同じ数字をもう1回押して決める（未確認・実機で要確認）
+                    # 出たときは狙いを選ぶ画面になり、右下に「Space」と出るので Space で決める
+                    # （2026-11-30 実機: 数字を押すと必殺技の構えになり、右下に Space の決定ボタンが出た）
                     if use_ult and presses % 4 == 3:
                         for k in ("1", "2", "3", "4"):
                             self.driver.press(k)
-                            time.sleep(0.3)
-                            self.driver.press(k)
-                            time.sleep(0.3)
+                            time.sleep(0.4)
+                            self.driver.press("space")
+                            time.sleep(1.5)
                     # スキル(E): 1回目で選ぶ・2回目で出す。スキルポイントが無ければ出ず「スキル」が選ばれたまま
                     # になるので、次の回は Q を2回（1回目で通常攻撃を選び直す・2回目で出す）
                     if use_skill and presses % 2 == 0:
@@ -688,7 +689,9 @@ class Operator:
             if s.state == "combat":
                 menu_stall = 0
                 try_auto = not self._combat_auto_on
-                r = self._run_combat(click_auto=try_auto, click_speed=try_auto, timeout_sec=600)
+                # 自分で戦うとき（オート不可の戦闘など）はスキル・必殺技も使う（2026-11-30 実機で確認）
+                r = self._run_combat(click_auto=try_auto, click_speed=try_auto, timeout_sec=600,
+                                     use_skill=True, use_ult=True)
                 if try_auto and r.get("clicked") and not r.get("manual"):
                     self._combat_auto_on = True  # 一度オンにすると次の戦闘でも残る → 二度と押さない（押すとオフになる）
                     self._save_brain_state({"combat_auto_on": True})
