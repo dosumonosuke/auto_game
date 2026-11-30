@@ -665,6 +665,31 @@ def test_navigator_map() -> None:
     check("not a map screen -> None", parse_map(np.zeros((1080, 1920, 3), np.uint8)) is None)
 
 
+def test_screen_state() -> None:
+    """画面の状況判定: 暗転 = loading、課金の言葉 = danger（文字は Windows OCR で読む。無ければ SKIP）"""
+    from local_operator.ocr import available
+    from local_operator.screen_state import ScreenStateReader
+
+    reader = ScreenStateReader({"minimap": BASE_CFG["minimap"]})
+    flat = np.full((1080, 1920, 3), 12, np.uint8)
+    check("screen: flat black -> loading", reader.classify(flat).state == "loading")
+    if not available() or os.name != "nt":
+        print("[SKIP] screen: danger words (Windows OCR not available)")
+        return
+    from PIL import Image as _Image, ImageDraw as _Draw, ImageFont as _Font
+
+    img = _Image.new("RGB", (1920, 1080), (70, 60, 90))
+    d = _Draw.Draw(img)
+    font = _Font.truetype(r"C:\Windows\Fonts\meiryo.ttc", 56)
+    for i in range(30):  # 背景に少し模様（暗転と区別するため）。文字の上には重ねない
+        d.line((0, i * 36, 1920, i * 36 + 50), fill=(90 + i, 80, 110), width=3)
+    d.rectangle((600, 700, 1320, 820), fill=(230, 200, 120))
+    d.text((640, 720), "星玉を購入する", font=font, fill=(20, 20, 20))
+    frame = cv2.cvtColor(np.array(img), cv2.COLOR_RGB2BGR)
+    s = reader.classify(frame)
+    check("screen: purchase words -> danger", s.state == "danger", f"state={s.state} reasons={s.reasons}")
+
+
 def test_uipi_reason() -> None:
     """UIPI（権限分離）の判定: 通常権限の操作係 → 管理者のゲーム だけが「届かない」。"""
     from local_operator.input_driver import uipi_block_reason
@@ -780,6 +805,7 @@ def main() -> int:
     test_turn_align_walk(world)
     test_operator_quit_and_reload(world, tmp)
     test_navigator_map()
+    test_screen_state()
     test_uipi_reason()
     test_operator_uipi_guard(world, tmp)
     test_interact(tmp)

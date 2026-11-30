@@ -19,14 +19,14 @@
   "minimap": {
     "_comment": "2026-11-28 実機スナップショットで実測: region はミニマップ円（中心(140,150)・直径約186px）、arrow_hsv_* は矢印の明るいシアン色の範囲。詳細は docs/CALIBRATION.md",
     "arrow_hsv_high": [
-      104,
+      99,
       255,
       255
     ],
     "arrow_hsv_low": [
-      90,
-      90,
-      190
+      88,
+      120,
+      170
     ],
     "center_radius_ratio": 0.38,
     "min_arrow_pixels": 12,

@@ -32,7 +32,7 @@ from .minimap import MinimapAnalyzer
 from .navigator import Navigator
 from .walker import Walker
 
-OPERATOR_VERSION = "0.4.0"
+OPERATOR_VERSION = "0.5.0"
 
 # 実入力を送る命令種別（送る前に「入力が届く状況か」を確かめる）
 INPUT_COMMAND_TYPES = {"walk", "wall_follow", "turn", "drag_test", "key_test", "unstuck", "interact", "navigate"}
@@ -67,8 +67,10 @@ DEFAULT_CONFIG = {
     "monitor_index": 1,
     "minimap": {
         "region": {"left": 47, "top": 57, "width": 186, "height": 186},
-        "arrow_hsv_low": [90, 90, 190],
-        "arrow_hsv_high": [104, 255, 255],
+        # 2026-11-30 実機: ミニマップの矢印は色相≒96・彩度≒184。すぐ横に来る青いワープ地点アイコン
+        # （色相≒103）を矢印と取り違えて向きを読み違えたため、色相の上限を 99 に下げた
+        "arrow_hsv_low": [88, 120, 170],
+        "arrow_hsv_high": [99, 255, 255],
     },
     # 2026-11-30 実機実測: 480px で +33〜35° → 約14px/度、右ドラッグで方位が増える（+1）
     "walker": {"control_hz": 10, "deadband_deg": 12, "px_per_degree": 14, "steering_sign": 1, "stuck_seconds": 2.5,
@@ -131,6 +133,7 @@ class Operator:
         self._last_snapshot_at = 0.0
         self.auto_reload = False
         self.restart_requested = False
+        self.screen: Optional[dict] = None
 
         os.makedirs(config["out_dir"], exist_ok=True)
 
@@ -174,6 +177,14 @@ class Operator:
         self.walker = Walker(self.capture, self.analyzer, self.driver, config, event_cb=self._event)
         self.detector = InteractDetector(config, event_cb=self._event)
         self.navigator = Navigator(self.capture, self.analyzer, self.driver, self.walker, config, event_cb=self._event)
+        # v0.5 目: 画面の状況判定（OCR の部品が無くても、例外を出さずに動く）
+        try:
+            from .screen_state import ScreenStateReader
+
+            self.screen_reader = ScreenStateReader(config) if self.capture is not None else None
+        except Exception as exc:  # noqa: BLE001
+            self.screen_reader = None
+            self._event("system", f"screen reader unavailable: {exc}")
         self._interact_key = config.get("keys", {}).get("interact", "f")
 
     # --- 基盤 -------------------------------------------------------------
@@ -193,6 +204,7 @@ class Operator:
             "dry_run": self.dry_run,
             "current_command": self.current_command,
             "last_snapshot": self.last_snapshot,
+            "screen": self.screen,
             "updated_at": _now_iso(),
             "events": self.events,
         }
@@ -239,6 +251,36 @@ class Operator:
             self._prune_snapshots()
         except Exception as exc:  # noqa: BLE001
             self._event("system", f"snapshot failed: {exc}")
+            return
+        self._read_screen(frame)
+
+    def _read_screen(self, frame) -> None:
+        """v0.5: 画面の状況判定（目）。結果は status.json の "screen" に出し、状況が変わったらイベントに残す。
+        判定のための見本集めとして、フィールド以外の画面はしばらく out/samples/ に保存する（UID が写るので外に出さない）。"""
+        if self.screen_reader is None:
+            return
+        try:
+            s = self.screen_reader.classify(frame)
+        except Exception as exc:  # noqa: BLE001
+            self._event("system", f"screen read failed: {exc}")
+            return
+        info = {"state": s.state, "reasons": s.reasons, "quest_title": s.quest_title,
+                "quest_objective": s.quest_objective, "heading": s.heading, "at": _now_iso()}
+        prev = (self.screen or {}).get("state")
+        self.screen = info
+        if s.state != prev:
+            self._event("screen", f"{prev} -> {s.state} ({'; '.join(s.reasons)})"
+                        + (f" quest={s.quest_title}/{s.quest_objective}" if s.quest_title else ""))
+            if s.state != "field":
+                try:
+                    sample_dir = os.path.join(self.config["out_dir"], "samples")
+                    os.makedirs(sample_dir, exist_ok=True)
+                    existing = sorted(f for f in os.listdir(sample_dir) if f.startswith(s.state + "_"))
+                    if len(existing) < 15:
+                        ScreenCapture.save_png(frame, os.path.join(
+                            sample_dir, f"{s.state}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png"))
+                except OSError:
+                    pass
 
     def _prune_snapshots(self) -> None:
         out_dir = self.config["out_dir"]
