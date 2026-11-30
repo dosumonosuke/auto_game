@@ -465,6 +465,8 @@ class Operator:
                     click_speed=bool(command.get("click_speed", False)),
                     timeout_sec=float(command.get("timeout_sec", 300)),
                     manual=bool(command.get("manual", False)),
+                    use_skill=bool(command.get("use_skill", False)),
+                    use_ult=bool(command.get("use_ult", False)),
                 )
                 self._event("skill", f"combat result: {result}")
             elif ctype == "unstuck":
@@ -554,7 +556,7 @@ class Operator:
         return {"result": "max_steps", "steps": steps}
 
     def _run_combat(self, click_auto: bool = False, click_speed: bool = False, timeout_sec: float = 300.0,
-                    manual: bool = False) -> dict:
+                    manual: bool = False, use_skill: bool = False, use_ult: bool = False) -> dict:
         """v0.5 ステップ③: 戦闘。戦闘画面（右上の 倍速・オート・|| の列）なら、
         指示があればオート・倍速のボタンを押し、戦闘が終わるまで見守る。
 
@@ -612,7 +614,25 @@ class Operator:
                     self._event("skill", "combat: still fighting after 90s -> manual (Q)")
                     manual = True
                 if manual:
-                    self.driver.press("q")
+                    # 必殺技（1〜4）: エネルギーが満タンのキャラだけ出る。満タンでなければ何も起きない。
+                    # 出たときは狙いを選ぶ画面になるので、同じ数字をもう1回押して決める（未確認・実機で要確認）
+                    if use_ult and presses % 4 == 3:
+                        for k in ("1", "2", "3", "4"):
+                            self.driver.press(k)
+                            time.sleep(0.3)
+                            self.driver.press(k)
+                            time.sleep(0.3)
+                    # スキル(E): 1回目で選ぶ・2回目で出す。スキルポイントが無ければ出ず「スキル」が選ばれたまま
+                    # になるので、次の回は Q を2回（1回目で通常攻撃を選び直す・2回目で出す）
+                    if use_skill and presses % 2 == 0:
+                        self.driver.press("e")
+                        time.sleep(0.3)
+                        self.driver.press("e")
+                    else:
+                        self.driver.press("q")
+                        if use_skill:
+                            time.sleep(0.3)
+                            self.driver.press("q")
                     presses += 1
                 continue
             gone += 1

@@ -107,6 +107,21 @@ def parse_map(frame_bgr: np.ndarray, arrow_hsv_low=MAP_ARROW_LOW, arrow_hsv_high
         target = (tb[0] + x0, tb[1] + y0) if tb else None
         if target_kind == "elevator":
             target = find_elevator_icon(frame_bgr, avoid=target)
+        elif target_kind.startswith("point:"):
+            # "point:640,655" = 地図画面の決まった場所（中継点）を目的地にする（階段の入口など）
+            try:
+                px, py = (float(v) for v in target_kind[6:].split(","))
+                target = (px, py)
+            except ValueError:
+                target = None
+        elif target_kind.startswith("qrel:"):
+            # "qrel:45,-125" = クエストの目的地から (dx,dy) ずれた所。地図は開くたびに自分が真ん中に
+            # 来るよう動くので、動かない目印（クエストの金色）からの位置で中継点を指す
+            try:
+                dx, dy = (float(v) for v in target_kind[5:].split(","))
+                target = (target[0] + dx, target[1] + dy) if target else None
+            except ValueError:
+                target = None
         walk = gray < 70
         walk = cv2.morphologyEx(walk.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)) > 0
         return MapReading(player, target, walk, None)
