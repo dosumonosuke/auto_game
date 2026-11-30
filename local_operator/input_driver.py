@@ -24,6 +24,7 @@ EventCallback = Callable[[str, str], None]
 _MOUSEEVENTF_MOVE = 0x0001
 _MOUSEEVENTF_LEFTDOWN = 0x0002
 _MOUSEEVENTF_LEFTUP = 0x0004
+_MOUSEEVENTF_ABSOLUTE = 0x8000
 
 
 def _get_user32():
@@ -384,13 +385,41 @@ class InputDriver:
         finally:
             self.end_drag()
 
+    def ui_click(self, x: int, y: int, hold_key: str = "altleft") -> None:
+        """画面のボタンを押すクリック。スターレイルのフィールドではマウスが隠れているので、
+        Alt を押したまま（マウスを呼び出してから）クリックする。"""
+        if self.dry_run:
+            self._log("input", f"ui_click ({x}, {y}) with {hold_key} (dry-run)")
+            return
+        self.key_down(hold_key)
+        try:
+            time.sleep(0.35)
+            self.move_to(x, y)
+            time.sleep(0.15)
+            self.click(x, y)
+            time.sleep(0.2)
+        finally:
+            self.key_up(hold_key)
+
     def click(self, x: int, y: int) -> None:
         if self.dry_run:
             self._log("input", f"click ({x}, {y}) (dry-run)")
             return
         if self._user32 is not None:
             self._user32.SetCursorPos(int(x), int(y))
+            # 2026-11-30 実機: SetCursorPos だけでは「マウスが動いた」入力にならず、ゲームのボタンが
+            # 反応しなかった → 絶対座標のマウス移動（MOVE|ABSOLUTE）も送り、押している時間も少し取る
+            try:
+                sw = int(self._user32.GetSystemMetrics(0)) or 1920
+                sh = int(self._user32.GetSystemMetrics(1)) or 1080
+                ax = int(int(x) * 65535 / max(1, sw - 1))
+                ay = int(int(y) * 65535 / max(1, sh - 1))
+                self._mouse_event(_MOUSEEVENTF_MOVE | _MOUSEEVENTF_ABSOLUTE, dx=ax, dy=ay)
+            except Exception:  # noqa: BLE001 - sim の偽 user32 など
+                pass
+            time.sleep(0.05)
             self._mouse_event(_MOUSEEVENTF_LEFTDOWN)
+            time.sleep(0.08)
             self._mouse_event(_MOUSEEVENTF_LEFTUP)
         else:
             self._pdi.click(x=int(x), y=int(y))

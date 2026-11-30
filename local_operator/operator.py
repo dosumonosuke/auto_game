@@ -32,10 +32,10 @@ from .minimap import MinimapAnalyzer
 from .navigator import Navigator
 from .walker import Walker
 
-OPERATOR_VERSION = "0.5.0"
+OPERATOR_VERSION = "0.5.1"
 
 # 実入力を送る命令種別（送る前に「入力が届く状況か」を確かめる）
-INPUT_COMMAND_TYPES = {"walk", "wall_follow", "turn", "drag_test", "key_test", "unstuck", "interact", "navigate"}
+INPUT_COMMAND_TYPES = {"walk", "wall_follow", "turn", "drag_test", "key_test", "unstuck", "interact", "navigate", "dialogue", "tutorial_click"}
 
 # この版の操作係が実行できる命令種別。ここに無い種別と、min_version が
 # 自分より新しい命令は「処理済みにせず保留」する（旧版の操作係が更新直後の
@@ -49,6 +49,8 @@ KNOWN_COMMAND_TYPES = {
     "unstuck",
     "interact",
     "navigate",
+    "dialogue",
+    "tutorial_click",
     "snapshot",
     "wait",
     "stop",
@@ -402,6 +404,27 @@ class Operator:
                 self._event("skill", f"navigate result: {result}")
                 if result["result"] in ("stuck", "map_unreadable", "cannot_close_map", "no_path"):
                     self.state = "stuck"
+            elif ctype == "tutorial_click":
+                # チュートリアルの光っている丸い枠を1回クリックする（無ければ何もしない）
+                from .screen_state import find_tutorial_highlight
+
+                frame = self.capture.grab() if self.capture else None
+                s = self.screen_reader.classify(frame) if (frame is not None and self.screen_reader) else None
+                if s is not None and s.state == "danger":
+                    self._event("error", f"DANGER screen: {s.reasons}. tutorial click skipped")
+                else:
+                    pt = find_tutorial_highlight(frame) if frame is not None else None
+                    if pt is None:
+                        self._event("skill", "tutorial_click: no highlight found; no input sent")
+                    else:
+                        info = self.capture.monitor_info()
+                        # 2026-11-30 実機: フィールドではマウスが隠れていて、普通のクリックは効かなかった
+                        # （画面の案内「Altキー長押しでマウスを呼び出す」）→ Alt を押したままクリックする
+                        self.driver.ui_click(int(info["left"]) + pt[0], int(info["top"]) + pt[1])
+                        self._event("skill", f"tutorial_click: alt+clicked highlight at {pt}")
+            elif ctype == "dialogue":
+                result = self._advance_dialogue(int(command.get("max_steps", 80)))
+                self._event("skill", f"dialogue result: {result}")
             elif ctype == "unstuck":
                 result = self.walker.unstuck()
                 self._event("skill", f"unstuck result: {result}")
@@ -425,6 +448,68 @@ class Operator:
                 self.state = "idle"
             self.current_command = None
             self._write_status()
+
+    def _advance_dialogue(self, max_steps: int = 80) -> dict:
+        """v0.5 ステップ②: 会話・ムービーを自動で進める。
+
+        会話中（右上のボタン列が見える）は「1（選択肢があれば①を選ぶ）→ スペース（次のセリフ）」をくり返す。
+        2026-11-30 実機: 1 で選択肢①、スペースで次のセリフに進むことを確認。
+        暗転・読み込み中は待つ。フィールドに戻ったら終わり。課金・ガチャの画面（danger）なら即座に止まる。
+        """
+        if self.capture is None or self.screen_reader is None:
+            return {"result": "unavailable", "steps": 0}
+        steps = 0
+        outside = 0
+        menu_tries = 0
+        while steps < max_steps:
+            if self._stop_requested():
+                return {"result": "stopped", "steps": steps}
+            frame = self.capture.grab()
+            if self.screen_reader.dialogue_score(frame) >= 0.75:
+                outside = 0
+                self.driver.press("1")
+                time.sleep(0.25)
+                self.driver.press("space")
+                steps += 1
+                time.sleep(0.6)
+                continue
+            s = self.screen_reader.classify(frame)
+            if s.state == "danger":
+                self._event("error", f"DANGER screen during dialogue: {s.reasons}. stopped without input")
+                self.state = "danger"
+                return {"result": "danger", "steps": steps}
+            joined = "".join(t for t, _ in s.texts)
+            if any(k in joined for k in ("クリックして閉じる", "クリックして閉じ", "空白をクリック", "クリックして続ける")):
+                # お知らせ（新機能解放・報酬など）: 何もない所（画面下の真ん中）をクリックして閉じる
+                # 2026-11-30 実機: 「新機能解放 パーティ編成 / 空白をクリックして閉じる」が出た
+                info = self.capture.monitor_info()
+                self.driver.click(int(info["left"]) + int(info["width"]) // 2, int(info["top"]) + int(info["height"] * 0.93))
+                self._event("skill", "dialogue: closed a notice by clicking blank area")
+                steps += 1
+                time.sleep(1.2)
+                continue
+            if s.state == "field":
+                outside += 1
+                if outside >= 2:
+                    return {"result": "done", "steps": steps}
+            else:
+                # 暗転・ムービー・その他は少し待つ（ムービーはスペースで早送りできることが多いので1回押す）
+                outside = 0
+                if s.state == "menu":
+                    # 2026-11-30 実機: キャラ加入の演出（「丹恒 NEW」）はスペースでは閉じなかった。
+                    # 演出・お知らせは「画面のどこかをクリック」で閉じるものが多い → スペースと、
+                    # 画面下の真ん中（ボタンが置かれにくい所）のクリックを交互に試す。課金画面は上で danger 判定済み
+                    if menu_tries % 2 == 0:
+                        self.driver.press("space")
+                    else:
+                        info = self.capture.monitor_info()
+                        self.driver.click(int(info["left"]) + int(info["width"]) // 2,
+                                          int(info["top"]) + int(info["height"] * 0.93))
+                    menu_tries += 1
+                time.sleep(1.0)
+            steps += 1
+            time.sleep(0.3)
+        return {"result": "max_steps", "steps": steps}
 
     def _do_interact(self) -> None:
         """F プロンプトが見えていれば F キーを押す。見えなければ何もしない。"""

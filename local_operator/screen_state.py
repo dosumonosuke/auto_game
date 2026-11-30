@@ -16,6 +16,7 @@
 """
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from typing import List, Optional, Tuple
 
@@ -48,12 +49,39 @@ class ScreenState:
     quest_objective: Optional[str] = None
     texts: List[Tuple[str, Tuple[int, int, int, int]]] = field(default_factory=list)
     heading: Optional[float] = None
+    choices: List[str] = field(default_factory=list)  # 会話の選択肢（上から順）
+
+
+# 会話中は画面右上に、いつも同じボタンの列（▷| ▷▷ ⋈ ◈）が出る（2026-11-30 実機）。これを目印にする
+_TEMPLATE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")
+DIALOGUE_TEMPLATE = "dialogue_topright.png"
+DIALOGUE_SEARCH = (1360, 10, 1910, 110)  # x0, y0, x1, y1
+DIALOGUE_THRESHOLD = 0.75
+# 選択肢が出る場所（画面右寄り・会話文より上）
+CHOICE_REGION = (1200, 540, 1900, 840)
 
 
 class ScreenStateReader:
     def __init__(self, config: dict) -> None:
         self._analyzer = MinimapAnalyzer(config)
         self._minimap_region = config.get("minimap", {}).get("region", {"left": 47, "top": 57, "width": 186, "height": 186})
+        self._dialogue_tpl = None
+        path = os.path.join(_TEMPLATE_DIR, DIALOGUE_TEMPLATE)
+        if os.path.exists(path):
+            tpl = cv2.imread(path, cv2.IMREAD_GRAYSCALE)
+            if tpl is not None:
+                self._dialogue_tpl = _edges(tpl)
+
+    def dialogue_score(self, frame: np.ndarray) -> float:
+        """会話画面の右上のボタン列との一致度（0〜1）。テンプレートが無ければ 0"""
+        if self._dialogue_tpl is None:
+            return 0.0
+        x0, y0, x1, y1 = DIALOGUE_SEARCH
+        roi = _edges(cv2.cvtColor(frame[y0:y1, x0:x1], cv2.COLOR_BGR2GRAY))
+        if roi.shape[0] < self._dialogue_tpl.shape[0] or roi.shape[1] < self._dialogue_tpl.shape[1]:
+            return 0.0
+        res = cv2.matchTemplate(roi, self._dialogue_tpl, cv2.TM_CCOEFF_NORMED)
+        return float(res.max())
 
     def classify(self, frame: np.ndarray) -> ScreenState:
         h, w = frame.shape[:2]
@@ -80,6 +108,14 @@ class ScreenStateReader:
                 any(_plain(wd) in joined for wd in MAP_WORDS) and float((gray > 170).mean()) > 0.35):
             return ScreenState("map", ["map screen"], texts=texts)
 
+        # 4.5) 会話: 右上のボタン列（画像の目印）。選択肢があれば読んでおく
+        score = self.dialogue_score(frame)
+        if score >= DIALOGUE_THRESHOLD:
+            cx0, cy0, cx1, cy1 = CHOICE_REGION
+            choices = [t for t, b in sorted(texts, key=lambda tb: tb[1][1])
+                       if cx0 <= b[0] and b[2] <= cx1 and cy0 <= b[1] <= cy1 and len(t) >= 2]
+            return ScreenState("dialogue", [f"dialogue buttons score={score:.2f}"], texts=texts, choices=choices)
+
         # 5) フィールド: ミニマップの矢印が読める
         r = self._minimap_region
         mini = frame[r["top"]:r["top"] + r["height"], r["left"]:r["left"] + r["width"]]
@@ -98,12 +134,42 @@ class ScreenStateReader:
         return ScreenState("menu", ["no field/map/dialogue/combat cue"], quest_title, quest_obj, texts)
 
 
+def _edges(gray: np.ndarray) -> np.ndarray:
+    """明るい線（ボタンの白い線）だけを残す。背景の絵が変わっても一致度がぶれにくい"""
+    # 明るい線を強調しつつ、背景の明るさの違いはならす（真っ白・真っ黒の領域で一致度が壊れないように）
+    g = gray.astype(np.float32)
+    return cv2.Laplacian(cv2.GaussianBlur(g, (3, 3), 0), cv2.CV_32F)
+
+
 def _plain(s: str) -> str:
     """濁点・半濁点を取り、全角英数を半角に、大文字にそろえる（OCR の読み違いに強くするため）"""
     s = unicodedata.normalize("NFKC", s)
     s = unicodedata.normalize("NFD", s)
     s = "".join(ch for ch in s if ch not in ("゙", "゚"))
     return unicodedata.normalize("NFC", s).upper().replace(" ", "")
+
+
+def find_tutorial_highlight(frame: np.ndarray) -> Optional[Tuple[int, int]]:
+    """チュートリアルで「ここを押して」と光っている丸い枠（明るい水色の輪）の中心を返す。無ければ None。
+
+    2026-11-30 実機: 「パーティ編成画面を開き…」の案内で、右上のボタンが水色の輪で囲まれていた。
+    説明の四角い枠（横長）も同じ色なので、縦横比が丸に近く、中が空いている（輪の）ものだけを選ぶ。
+    """
+    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+    mask = cv2.inRange(hsv, np.array((78, 120, 190), np.uint8), np.array((100, 255, 255), np.uint8))
+    num, _labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    best = None
+    for i in range(1, num):
+        x, y, w, h, area = (int(v) for v in stats[i])
+        if w < 60 or h < 60 or area < 800:
+            continue
+        if not (0.6 <= w / float(h) <= 1.6):
+            continue
+        if area / float(w * h) > 0.6:  # 中まで塗りつぶされている＝輪ではない
+            continue
+        if best is None or area > best[0]:
+            best = (area, x + w // 2, y + h // 2)
+    return (best[1], best[2]) if best else None
 
 
 def _quest_panel(texts) -> Tuple[Optional[str], Optional[str]]:
