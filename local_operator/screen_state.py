@@ -161,11 +161,12 @@ def find_tutorial_highlight(frame: np.ndarray) -> Optional[Tuple[int, int]]:
     best = None
     for i in range(1, num):
         x, y, w, h, area = (int(v) for v in stats[i])
-        if w < 60 or h < 60 or area < 800:
+        if w < 60 or h < 60 or area < 1500:
             continue
-        if not (0.6 <= w / float(h) <= 1.6):
-            continue
-        if area / float(w * h) > 0.6:  # 中まで塗りつぶされている＝輪ではない
+        fill = area / float(w * h)
+        # 光っている枠は「太くぼやけた光」なので fill≒0.1〜0.2。説明の吹き出しは細い線で fill≒0.05
+        # （2026-11-30 実機4場面で確認: 丸いボタン・キャラ枠・横長の「編入」ボタン）
+        if not (0.08 <= fill <= 0.6):
             continue
         if best is None or area > best[0]:
             best = (area, x + w // 2, y + h // 2)
