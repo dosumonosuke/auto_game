@@ -598,6 +598,48 @@ def test_turn_align_walk(world: VirtualWorld) -> None:
     )
 
 
+def test_operator_quit_and_reload(world: VirtualWorld, tmp: str) -> None:
+    """QUIT ファイルで終了する／プログラム更新で再起動を要求する（タスクスケジューラ裏起動用）。"""
+    import local_operator.operator as opmod
+
+    sub = os.path.join(tmp, "quit")
+    os.makedirs(sub, exist_ok=True)
+    config = {
+        "dry_run": True, "monitor_index": 1, "commands_file": os.path.join(sub, "commands.json"),
+        "out_dir": os.path.join(sub, "out"), "stop_file": os.path.join(sub, "STOP"),
+        "quit_file": os.path.join(sub, "QUIT"), "poll_interval_sec": 0.1, "snapshot_interval_sec": 5,
+        "minimap": BASE_CFG["minimap"], "walker": BASE_CFG["walker"], "keys": BASE_CFG["keys"], "interact": {},
+    }
+    op = opmod.Operator(config)
+    th = threading.Thread(target=op.run, daemon=True)
+    th.start()
+    time.sleep(0.5)
+    with open(config["quit_file"], "w") as f:
+        f.write("")
+    th.join(timeout=3)
+    check("QUIT file makes operator exit", not th.is_alive() and op.state == "exited"
+          and not os.path.exists(config["quit_file"]), f"alive={th.is_alive()} state={op.state}")
+
+    op2 = opmod.Operator(dict(config, out_dir=os.path.join(sub, "out2")))
+    op2.auto_reload = True
+    real_stamp = opmod._code_stamp
+    calls = {"n": 0}
+
+    def fake_stamp():
+        calls["n"] += 1
+        return ("v1",) if calls["n"] == 1 else ("v2",)
+
+    opmod._code_stamp = fake_stamp
+    try:
+        th2 = threading.Thread(target=op2.run, daemon=True)
+        th2.start()
+        th2.join(timeout=5)
+    finally:
+        opmod._code_stamp = real_stamp
+    check("program change requests restart", not th2.is_alive() and op2.restart_requested,
+          f"alive={th2.is_alive()} restart={op2.restart_requested}")
+
+
 def test_uipi_reason() -> None:
     """UIPI（権限分離）の判定: 通常権限の操作係 → 管理者のゲーム だけが「届かない」。"""
     from local_operator.input_driver import uipi_block_reason
@@ -711,6 +753,7 @@ def main() -> int:
     test_operator_e2e(world, tmp)
     test_operator_defer(world, tmp)
     test_turn_align_walk(world)
+    test_operator_quit_and_reload(world, tmp)
     test_uipi_reason()
     test_operator_uipi_guard(world, tmp)
     test_interact(tmp)

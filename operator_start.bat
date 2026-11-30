@@ -2,6 +2,20 @@
 setlocal
 rem Start local_operator (real input) AS ADMIN. Double-click this file.
 rem ASCII only on purpose: Japanese text in .bat files can break on some PCs.
+rem If the one-time task is registered (operator_autostart_setup.bat), start through it:
+rem admin rights, no Yes/No screen, no window.
+schtasks /query /tn auto_game_operator >nul 2>&1
+if errorlevel 1 goto :noTask
+cd /d "%~dp0"
+if exist "local_operator\STOP" del "local_operator\STOP"
+if exist "local_operator\QUIT" del "local_operator\QUIT"
+schtasks /run /tn auto_game_operator >nul
+if errorlevel 1 goto :noTask
+echo local_operator started in the background (admin, no window).
+echo To stop it: operator_quit.bat
+timeout /t 3 >nul
+exit /b 0
+:noTask
 rem StarRail.exe runs as ADMIN (requireAdministrator in its manifest).
 rem Windows (UIPI) silently drops keys/mouse sent from a normal-rights program
 rem to an admin window, so this tool must run as admin too.

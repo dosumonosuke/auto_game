@@ -31,7 +31,7 @@ from .interact import InteractDetector
 from .minimap import MinimapAnalyzer
 from .walker import Walker
 
-OPERATOR_VERSION = "0.3.8"
+OPERATOR_VERSION = "0.3.9"
 
 # 実入力を送る命令種別（送る前に「入力が届く状況か」を確かめる）
 INPUT_COMMAND_TYPES = {"walk", "wall_follow", "turn", "drag_test", "key_test", "unstuck", "interact"}
@@ -127,6 +127,8 @@ class Operator:
         self.current_command: Optional[dict] = None
         self.last_snapshot: Optional[str] = None
         self._last_snapshot_at = 0.0
+        self.auto_reload = False
+        self.restart_requested = False
 
         os.makedirs(config["out_dir"], exist_ok=True)
 
@@ -405,8 +407,30 @@ class Operator:
                     "Start with operator_start.bat (it asks for admin).",
                 )
         self._write_status()
+        code_stamp = _code_stamp()
+        next_code_check = time.monotonic() + 2.0
         try:
             while True:
+                # QUIT ファイル: 操作係を終了する（タスクスケジューラで裏起動しているときの止め方）
+                quit_file = self.config.get("quit_file") or "local_operator/QUIT"
+                if os.path.exists(quit_file):
+                    try:
+                        os.remove(quit_file)
+                    except OSError:
+                        pass
+                    self.state = "exited"
+                    self._event("system", "QUIT file detected; operator exits")
+                    self._write_status()
+                    return
+                # 自動読み込み直し: プログラム（local_operator/*.py）が更新されたら、命令の合間に自分を起動し直す
+                if self.auto_reload and time.monotonic() >= next_code_check:
+                    next_code_check = time.monotonic() + 2.0
+                    if _code_stamp() != code_stamp:
+                        self.state = "reloading"
+                        self._event("system", "program files changed; restarting operator to load them")
+                        self._write_status()
+                        self.restart_requested = True
+                        return
                 if self._stop_requested():
                     if self.state != "stopped":
                         self.state = "stopped"
@@ -441,6 +465,22 @@ class Operator:
             self._event("system", "interrupted by user (Ctrl+C)")
             self.state = "stopped"
             self._write_status()
+
+
+def _code_stamp() -> tuple:
+    """local_operator/*.py の更新時刻の一覧（変わったら読み込み直す）。"""
+    here = os.path.dirname(os.path.abspath(__file__))
+    stamp = []
+    try:
+        for name in sorted(os.listdir(here)):
+            if name.endswith(".py"):
+                try:
+                    stamp.append((name, os.path.getmtime(os.path.join(here, name))))
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return tuple(stamp)
 
 
 def _disable_console_quick_edit() -> None:
@@ -484,9 +524,21 @@ def main() -> None:
     _minimize_own_console()
     parser = argparse.ArgumentParser(description="ローカル操作係（local_operator）")
     parser.add_argument("--config", default="local_operator/config.json", help="設定ファイルのパス")
+    parser.add_argument("--auto-reload", action="store_true",
+                        help="プログラムが更新されたら自分を起動し直す（タスクスケジューラ起動用）")
     args = parser.parse_args()
     config = load_config(args.config)
-    Operator(config).run()
+    op = Operator(config)
+    op.auto_reload = bool(args.auto_reload)
+    op.run()
+    if op.restart_requested:
+        # 同じ権限（管理者）・同じ起動方法（pythonw なら窓なし）のまま、新しいプログラムで起動し直す
+        import subprocess
+        import sys
+
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.executable.lower().endswith("pythonw.exe") else 0
+        subprocess.Popen([sys.executable, "-m", "local_operator.operator"] + sys.argv[1:],
+                         cwd=os.getcwd(), creationflags=flags)
 
 
 if __name__ == "__main__":
