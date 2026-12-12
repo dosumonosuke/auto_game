@@ -268,10 +268,27 @@ class InputDriver:
             fg_text = "unknown"
         return f"operator={op_text}, foreground={fg.get('exe') or '?'} ({fg_text}) title={fg.get('title', '')[:40]!r}"
 
+    # 押す前に前面がゲームか確かめる（ゲーム以外＝Discord などに文字が入るのを防ぐ）。
+    # 2026-11-30 実機: Discord が前面のまま M を押し、利用者の Discord に「m」が入った。
+    guard_exe: Optional[str] = "StarRail.exe"
+
+    def _game_in_front(self) -> bool:
+        if not self.guard_exe:
+            return True
+        fg = self.foreground()
+        if not fg or not fg.get("exe"):
+            return True  # 判定できないときは止めない（テスト環境など）
+        if str(fg["exe"]).lower() == self.guard_exe.lower():
+            return True
+        self._log("input", f"skipped: foreground is {fg.get('exe')} (not {self.guard_exe})")
+        return False
+
     # --- キー入力 ---------------------------------------------------------
     def key_down(self, key: str) -> None:
         if self.dry_run:
             self._log("input", f"key_down {key} (dry-run)")
+            return
+        if not self._game_in_front():
             return
         self._pdi.keyDown(key)
 
@@ -404,6 +421,8 @@ class InputDriver:
     def click(self, x: int, y: int) -> None:
         if self.dry_run:
             self._log("input", f"click ({x}, {y}) (dry-run)")
+            return
+        if not self._game_in_front():
             return
         if self._user32 is not None:
             self._user32.SetCursorPos(int(x), int(y))

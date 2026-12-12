@@ -733,6 +733,7 @@ def test_operator_uipi_guard(world: VirtualWorld, tmp: str) -> None:
         json.dump({"commands": [{"id": "u1", "type": "key_test", "key": "w", "count": 3}]}, f)
     op = Operator(config)
     op.driver.blocked_reason = lambda: "test: game is admin, operator is not"
+    op.driver.foreground = lambda: None  # 前面アプリは「分からない」扱い（本物の前面窓に左右されない）
     world.input_log.clear()
     th = threading.Thread(target=op.run, daemon=True)
     th.start()
@@ -755,6 +756,7 @@ def test_operator_uipi_guard(world: VirtualWorld, tmp: str) -> None:
         json.dump({"commands": [{"id": "u2", "type": "key_test", "key": "w", "count": 3}]}, f)
     op2 = Operator(config2)
     op2.driver.blocked_reason = lambda: None
+    op2.driver.foreground = lambda: None
     world.input_log.clear()
     th2 = threading.Thread(target=op2.run, daemon=True)
     th2.start()
@@ -763,6 +765,18 @@ def test_operator_uipi_guard(world: VirtualWorld, tmp: str) -> None:
     check("reachable input is sent", len(sent2) == 3, f"sent={len(sent2)}")
     with open(config2["stop_file"], "w") as f:
         f.write("")
+
+    # 前面がゲーム以外（Discord など）のときは、キーもクリックも送らない
+    drv = op2.driver
+    drv.foreground = lambda: {"exe": "Discord.exe", "elevated": False}
+    world.input_log.clear()
+    drv.press("m")
+    drv.click(10, 10)
+    not_sent = not [c for c in world.input_log if c[0] in ("keyDown", "click")]
+    drv.foreground = lambda: {"exe": "StarRail.exe", "elevated": True}
+    drv.press("m")
+    sent3 = [c for c in world.input_log if c == ("keyDown", "m")]
+    check("no input when another app is in front", not_sent and len(sent3) == 1, f"log={world.input_log[:4]}")
 
 
 def test_interact(tmp: str) -> None:

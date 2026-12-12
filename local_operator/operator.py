@@ -348,6 +348,14 @@ class Operator:
         self._write_status()
         try:
             if ctype in INPUT_COMMAND_TYPES and not self.dry_run:
+                # 前面がゲームでなければ、まずゲームを前に出す。出せなければ入力しない
+                # （2026-11-30 実機: Discord が前面のまま M を押し、利用者の Discord に「m」が入力された）
+                fg = self.driver.foreground() or {}
+                if fg.get("exe") and str(fg["exe"]).lower() != "starrail.exe":
+                    if not self.driver.activate_window_of("StarRail.exe"):
+                        self._event("error", f"game_not_foreground: {ctype} not sent (foreground={fg.get('exe')})")
+                        self.state = "blocked"
+                        return
                 # 送り先（前面のアプリ）と権限を毎回記録する（届かなかったときの切り分け用）
                 self._event("input", f"{ctype} target: {self.driver.describe_target()}")
                 reason = self.driver.blocked_reason()
@@ -722,6 +730,17 @@ class Operator:
                 if r.get("result") == "danger":
                     return {"result": "danger", "actions": actions[-15:]}
                 continue
+            if s.state == "field" and "クリック" not in joined:
+                # 「アイテム獲得 / 空白をクリックして閉じる」はフィールドの上に重なって出るので、
+                # 画面判定の文字には入らないことがある → 下の真ん中の帯だけ読み直す
+                # （2026-11-30 実機: これが出たまま M が効かず、地図が読めずに need_help になった）
+                try:
+                    band = "".join(t for t, _ in read_text(frame, region=(560, 680, 1360, 760)))
+                except Exception:  # noqa: BLE001
+                    band = ""
+                # OCR が崩れることがある（実機: 「罕自をク.」「て閉」）→ ゆるく見る
+                if any(k in band for k in ("クリ", "閉じ", "て閉", "空白", "自をク")):
+                    joined += "空白をクリック"
             if any(k in joined for k in ("空白をクリック", "クリックして閉じる", "クリックして閉じ")):
                 self.driver.click(ox + mw // 2, oy + int(mh * 0.93))
                 act("closed a notice")
